@@ -254,7 +254,7 @@ private struct MiniPlayerToggleButton: View {
     }
 }
 
-// MARK: - Full Screen NowPlaying Sheet (Kumone Artwork-Ambient Stage)
+// MARK: - Full Screen Player Sheet (Ximalaya-Aligned Layout + Artwork-Ambient Backdrop)
 
 public struct PlayerFullSheet: View {
     @ObservedObject var vm: MainViewModel
@@ -273,18 +273,23 @@ public struct PlayerFullSheet: View {
         palette.isDark ? .dark : .light
     }
 
+    private var isSubscribedCurrentAlbum: Bool {
+        guard let aid = vm.playingTrack?.albumKey, !aid.isEmpty else { return false }
+        return vm.subscribedAlbumIds.contains(aid)
+    }
+
     public var body: some View {
         ZStack {
             ambientBackground.ignoresSafeArea()
 
             GeometryReader { geo in
-                let artSize = min(geo.size.width - 48, max(210, geo.size.height * 0.42), 360)
+                let artSize = min(geo.size.width - 48, max(210, geo.size.height * 0.42), 356)
 
                 VStack(spacing: 0) {
-                    // Pull-down grabber handle
+                    // Subtle pull-down indicator
                     Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.32))
-                        .frame(width: 38, height: 4.5)
+                        .fill(Color.white.opacity(0.28))
+                        .frame(width: 36, height: 4)
                         .padding(.top, 8)
                         .padding(.bottom, 4)
 
@@ -310,35 +315,34 @@ public struct PlayerFullSheet: View {
                         }
                     )
 
-                    Spacer(minLength: 16)
+                    Spacer(minLength: 18)
 
                     VStack(spacing: 0) {
-                        trackMetaRow
+                        trackMetaSection
 
-                        Spacer(minLength: 12)
-                            .frame(maxHeight: 24)
+                        Spacer(minLength: 20)
+                            .frame(maxHeight: 36)
 
-                        NowPlayingScrubber(progress: vm.progress) { targetMs in
-                            vm.seekTo(positionMs: targetMs)
-                        }
+                        upperActionRow
 
-                        Spacer(minLength: 14)
+                        Spacer(minLength: 18)
                             .frame(maxHeight: 28)
 
-                        mainTransportControls
+                        XimalayaProgressRow(progress: vm.progress) { targetMs in
+                            vm.seekTo(positionMs: targetMs)
+                        } onSkipBackward: {
+                            vm.skipBy(deltaMs: -15_000)
+                        } onSkipForward: {
+                            vm.skipBy(deltaMs: 30_000)
+                        }
 
-                        Spacer(minLength: 16)
-                            .frame(maxHeight: 32)
+                        Spacer(minLength: 18)
+                            .frame(maxHeight: 30)
 
-                        toolActionsRow
-
-                        Spacer(minLength: 12)
-                            .frame(maxHeight: 24)
-
-                        queueFooterBar
+                        bottomTransportRow
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, max(12, geo.safeAreaInsets.bottom > 0 ? 8 : 18))
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, max(14, geo.safeAreaInsets.bottom > 0 ? 10 : 20))
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
@@ -356,13 +360,15 @@ public struct PlayerFullSheet: View {
             SpeedSheet(vm: vm)
                 .preferredColorScheme(sheetScheme)
                 .tint(palette.primary)
-                .presentationDetents([.medium])
+                .presentationDetents([.height(275)])
+                .presentationDragIndicator(.hidden)
         }
         .sheet(isPresented: $showSleepSheet) {
             SleepTimerSheet(vm: vm, progress: vm.progress)
                 .preferredColorScheme(sheetScheme)
                 .tint(palette.primary)
-                .presentationDetents([.medium])
+                .presentationDetents([.height(540), .large])
+                .presentationDragIndicator(.hidden)
         }
         .sheet(isPresented: $showTrimSheet) {
             TrimSheet(vm: vm)
@@ -377,10 +383,11 @@ public struct PlayerFullSheet: View {
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showQueueSheet) {
-            QueueSheet(vm: vm, artworkColors: artworkColors)
-                .preferredColorScheme(.dark)
-                .tint(.white)
-                .presentationDetents([.fraction(0.55), .large])
+            PlaybackListSheet(vm: vm)
+                .preferredColorScheme(sheetScheme)
+                .tint(palette.primary)
+                .presentationDetents([.fraction(0.74), .large])
+                .presentationDragIndicator(.hidden)
         }
         .sheet(isPresented: $vm.commentsOpen) {
             CommentsSheet(vm: vm)
@@ -412,7 +419,6 @@ public struct PlayerFullSheet: View {
     private var dismissSwipeGesture: some Gesture {
         DragGesture(minimumDistance: 24, coordinateSpace: .global)
             .onChanged { value in
-                // Only engage on clear downward vertical drag from upper half of screen
                 guard value.startLocation.y < 360,
                       value.translation.height > 12,
                       value.translation.height > abs(value.translation.width) * 1.4 else { return }
@@ -443,21 +449,21 @@ public struct PlayerFullSheet: View {
                         colors: [
                             artworkColors.primary,
                             artworkColors.secondary,
-                            Color(white: 0.05),
+                            Color(white: 0.06),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                     RadialGradient(
                         colors: [
-                            artworkColors.primary.opacity(0.50),
+                            artworkColors.primary.opacity(0.48),
                             Color.clear,
                         ],
-                        center: UnitPoint(x: 0.5, y: 0.18),
+                        center: UnitPoint(x: 0.5, y: 0.22),
                         startRadius: 20,
                         endRadius: 340
                     )
-                    Color.black.opacity(0.24)
+                    Color.black.opacity(0.22)
                 }
                 .animation(.easeInOut(duration: 0.8), value: artworkColors)
             }
@@ -470,10 +476,9 @@ public struct PlayerFullSheet: View {
                 vm.playerOpen = false
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.85))
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.86))
                     .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.white.opacity(0.10)))
             }
             .buttonStyle(PressableButtonStyle(scale: 0.90))
 
@@ -488,220 +493,202 @@ public struct PlayerFullSheet: View {
                     Image(systemName: "waveform")
                         .font(.caption2.weight(.semibold))
                     Text(label)
-                        .font(.caption.weight(.semibold))
+                        .font(.caption.weight(.medium))
                 }
-                .foregroundStyle(Color.white.opacity(0.92))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(Capsule(style: .continuous).fill(Color.white.opacity(0.14)))
+                .foregroundStyle(Color.white.opacity(0.88))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6)
+                .background(Capsule(style: .continuous).fill(Color.white.opacity(0.12)))
             }
             .buttonStyle(PressableButtonStyle(scale: 0.94))
 
             Spacer()
 
-            if let track = vm.playingTrack {
-                let dl = vm.downloadTask(for: track.id)
-                Button {
-                    if let dl, dl.state == .failed {
-                        vm.container.downloads.retry(id: dl.id)
-                    } else if dl == nil {
-                        showDownloadQualitySheet = true
-                    }
-                } label: {
-                    Image(systemName: dl?.state == .done ? "checkmark.circle.fill" : (dl?.state == .failed ? "arrow.clockwise.circle" : "arrow.down.circle"))
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(dl?.state == .done ? palette.primary : Color.white.opacity(0.85))
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color.white.opacity(0.10)))
-                }
-                .disabled(dl?.state == .done || dl?.state == .running || dl?.state == .queued)
-                .buttonStyle(PressableButtonStyle(scale: 0.90))
-            } else {
-                Spacer().frame(width: 40)
+            Button {
+                vm.saveCurrentBookmark()
+            } label: {
+                Image(systemName: "bookmark")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.86))
+                    .frame(width: 40, height: 40)
             }
+            .buttonStyle(PressableButtonStyle(scale: 0.90))
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 14)
         .padding(.top, 2)
     }
 
-    private var trackMetaRow: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                MarqueeText(
-                    text: vm.playingTrack?.title ?? "未在播放",
-                    font: UIFont.systemFont(ofSize: 21, weight: .bold),
-                    color: UIColor.white
-                )
-                .frame(height: 27)
+    private var trackMetaSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MarqueeText(
+                text: vm.playingTrack?.title ?? "未在播放",
+                font: UIFont.systemFont(ofSize: 21, weight: .bold),
+                color: UIColor.white
+            )
+            .frame(height: 28)
 
-                if let track = vm.playingTrack {
-                    HStack(spacing: 8) {
-                        Button {
-                            if !track.albumKey.isEmpty {
-                                let seed = try? Album(
-                                    rawId: track.albumKey,
-                                    title: track.album,
-                                    artist: track.artist,
-                                    artistUid: track.artistUid,
-                                    coverUrl: track.coverUrl
-                                )
-                                vm.playerOpen = false
-                                vm.openAlbum(albumId: track.albumKey, seed: seed)
-                            }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(track.album.isEmpty ? "喜马拉雅声音" : track.album)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Color.white.opacity(0.75))
-                                    .lineLimit(1)
-                                if !track.albumKey.isEmpty {
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(Color.white.opacity(0.52))
-                                }
-                            }
+            if let track = vm.playingTrack {
+                HStack(spacing: 8) {
+                    Button {
+                        if !track.albumKey.isEmpty {
+                            let seed = try? Album(
+                                rawId: track.albumKey,
+                                title: track.album,
+                                artist: track.artist,
+                                artistUid: track.artistUid,
+                                coverUrl: track.coverUrl
+                            )
+                            vm.playerOpen = false
+                            vm.openAlbum(albumId: track.albumKey, seed: seed)
                         }
-                        .buttonStyle(.plain)
-
-                        if !track.artist.isEmpty {
-                            Button {
-                                vm.playerOpen = false
-                                vm.openAuthor(uid: track.artistUid, name: track.artist)
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "person.fill")
-                                        .font(.system(size: 10))
-                                    Text(track.artist)
-                                        .font(.caption.weight(.semibold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(Color.white.opacity(0.88))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(Color.white.opacity(0.14)))
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(track.album.isEmpty ? "喜马拉雅声音" : track.album)
+                                .font(.subheadline.weight(.regular))
+                                .foregroundStyle(Color.white.opacity(0.74))
+                                .lineLimit(1)
+                            if !track.albumKey.isEmpty {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.white.opacity(0.55))
                             }
-                            .buttonStyle(PressableButtonStyle(scale: 0.94))
-                            .fixedSize(horizontal: true, vertical: false)
                         }
                     }
+                    .buttonStyle(.plain)
+
+                    if !track.albumKey.isEmpty {
+                        Button {
+                            vm.setSubscribed(albumId: track.albumKey, subscribed: !isSubscribedCurrentAlbum)
+                        } label: {
+                            Text(isSubscribedCurrentAlbum ? "已订阅" : "+ 订阅")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(isSubscribedCurrentAlbum ? Color.white.opacity(0.85) : Color.black.opacity(0.85))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(isSubscribedCurrentAlbum ? Color.white.opacity(0.18) : Color.white.opacity(0.92))
+                                )
+                        }
+                        .buttonStyle(PressableButtonStyle(scale: 0.94))
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    if !track.artist.isEmpty {
+                        Button {
+                            vm.playerOpen = false
+                            vm.openAuthor(uid: track.artistUid, name: track.artist)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "person.fill")
+                                    .font(.system(size: 10))
+                                Text(track.artist)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(Color.white.opacity(0.80))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.white.opacity(0.12)))
+                        }
+                        .buttonStyle(PressableButtonStyle(scale: 0.94))
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Spacer(minLength: 0)
                 }
-            }
-            Spacer(minLength: 4)
-            if let track = vm.playingTrack {
-                Button {
-                    vm.toggleFavorite(track)
-                } label: {
-                    Image(systemName: vm.isPlayingTrackFavorited ? "heart.fill" : "heart")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(vm.isPlayingTrackFavorited ? Color(argb: 0xFFFF5E7E) : Color.white.opacity(0.75))
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color.white.opacity(0.12)))
-                }
-                .buttonStyle(PressableButtonStyle(scale: 0.88))
             }
         }
     }
 
-    private var mainTransportControls: some View {
-        HStack(spacing: 0) {
-            Button {
-                vm.skipBy(deltaMs: -10_000)
-            } label: {
-                Image(systemName: "gobackward.10")
-                    .font(.system(size: 23, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.86))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PressableButtonStyle(scale: 0.88))
-
-            Button {
-                vm.previousTrack()
-            } label: {
-                Image(systemName: "backward.fill")
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PressableButtonStyle(scale: 0.88))
-
-            PlayerPlayPauseButton(progress: vm.progress, resolving: vm.playbackResolving) {
-                vm.togglePlayback()
-            }
-            .frame(maxWidth: .infinity)
-
-            Button {
-                vm.nextTrack()
-            } label: {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PressableButtonStyle(scale: 0.88))
-
-            Button {
-                vm.skipBy(deltaMs: 30_000)
-            } label: {
-                Image(systemName: "goforward.30")
-                    .font(.system(size: 23, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.86))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PressableButtonStyle(scale: 0.88))
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var toolActionsRow: some View {
-        let speedLabel = vm.playSpeed == Float(Int(vm.playSpeed))
-            ? String(format: "%.1f×", vm.playSpeed)
-            : String(format: "%.2g×", vm.playSpeed)
+    private var upperActionRow: some View {
+        let speedText: String = {
+            if abs(vm.playSpeed - 1.0) < 0.01 { return "1.0倍速" }
+            let rounded = (vm.playSpeed * 10).rounded() / 10
+            return String(format: "%.1f倍速", rounded)
+        }()
+        let dl = vm.playingTrack.flatMap { vm.downloadTask(for: $0.id) }
+        let dlIcon = dl?.state == .done ? "checkmark.circle" : (dl?.state == .failed ? "arrow.clockwise.circle" : "arrow.down.circle")
+        let dlLabel = dl?.state == .done ? "已下载" : (dl?.state == .running ? "下载中" : "下载")
 
         return HStack(spacing: 0) {
-            toolButton(icon: "gauge.with.needle", label: speedLabel, active: abs(vm.playSpeed - 1.0) > 0.01) {
-                showSpeedSheet = true
-            }
-            SleepToolButton(progress: vm.progress, sleepAtTrackEnd: vm.sleepAtTrackEnd) {
-                showSleepSheet = true
-            }
-            toolButton(icon: "scissors", label: "跳过头尾", active: vm.skipTrimEnabled) {
+            // 1. 跳过头尾
+            ximalayaToolItem(
+                icon: "chevron.right.2",
+                label: "跳过头尾",
+                tint: vm.skipTrimEnabled ? Color.white : Color.white.opacity(0.76)
+            ) {
                 showTrimSheet = true
             } onLongPress: {
                 vm.setSkipTrim(enabled: !vm.skipTrimEnabled)
                 vm.showToast(vm.skipTrimEnabled ? "已开启跳过头尾" : "已关闭跳过头尾")
             }
-            toolButton(icon: "text.bubble", label: vm.danmakuEnabled ? "弹幕开" : "弹幕", active: vm.danmakuEnabled) {
+
+            // 2. 下载
+            ximalayaToolItem(
+                icon: dlIcon,
+                label: dlLabel,
+                tint: dl?.state == .done ? palette.primary : Color.white.opacity(0.76)
+            ) {
+                guard vm.playingTrack != nil else { return }
+                if let dl, dl.state == .failed {
+                    vm.container.downloads.retry(id: dl.id)
+                } else if dl == nil {
+                    showDownloadQualitySheet = true
+                }
+            }
+
+            // 3. 倍速 (NO highlight box — clean icon + text matching Ximalaya!)
+            ximalayaToolItem(
+                icon: "gauge.with.needle",
+                label: speedText,
+                tint: Color.white.opacity(0.78)
+            ) {
+                showSpeedSheet = true
+            }
+
+            // 4. 评论（长按开关封面弹幕）
+            ximalayaToolItem(
+                icon: "text.bubble",
+                label: vm.commentsTotal > 0 ? "评论" : "评论",
+                tint: Color.white.opacity(0.78)
+            ) {
                 vm.openComments()
             } onLongPress: {
                 vm.setDanmakuEnabled(!vm.danmakuEnabled)
                 vm.showToast(vm.danmakuEnabled ? "已开启封面弹幕" : "已关闭封面弹幕")
             }
-            toolButton(icon: "bookmark", label: "书签", active: false) {
-                vm.saveCurrentBookmark()
+
+            // 5. 喜欢
+            ximalayaToolItem(
+                icon: vm.isPlayingTrackFavorited ? "heart.fill" : "heart",
+                label: "喜欢",
+                tint: vm.isPlayingTrackFavorited ? Color(argb: 0xFFFF5E7E) : Color.white.opacity(0.78)
+            ) {
+                if let track = vm.playingTrack {
+                    vm.toggleFavorite(track)
+                }
             }
         }
     }
 
-    private func toolButton(
+    private func ximalayaToolItem(
         icon: String,
         label: String,
-        active: Bool,
+        tint: Color,
         action: @escaping () -> Void,
         onLongPress: (() -> Void)? = nil
     ) -> some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 6) {
             Image(systemName: icon)
-                .font(.system(size: 17, weight: active ? .semibold : .regular))
+                .font(.system(size: 20, weight: .regular))
             Text(label)
-                .font(.caption2.weight(active ? .semibold : .regular))
+                .font(.system(size: 11, weight: .regular))
+                .lineLimit(1)
         }
-        .foregroundStyle(active ? Color.white : Color.white.opacity(0.62))
+        .foregroundStyle(tint)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(active ? Color.white.opacity(0.14) : Color.clear)
-        )
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
         .onLongPressGesture {
@@ -709,42 +696,145 @@ public struct PlayerFullSheet: View {
         }
     }
 
-    private var queueFooterBar: some View {
-        Button {
-            showQueueSheet = true
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "list.bullet")
-                    .font(.subheadline.weight(.semibold))
-                Text("待播列表")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                if !vm.queueAll.isEmpty {
-                    Text("第 \(vm.currentEpisodeDisplayNumber) / \(vm.queueDisplayTotal) 集")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.70))
-                }
-                Image(systemName: "chevron.up")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(0.65))
+    private var bottomTransportRow: some View {
+        HStack(spacing: 0) {
+            // 1. 定时关闭
+            SleepTransportButton(
+                progress: vm.progress,
+                remainingTracks: vm.sleepRemainingTracks
+            ) {
+                showSleepSheet = true
             }
-            .foregroundStyle(Color.white.opacity(0.92))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.12))
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
-                    )
-            )
+            .frame(maxWidth: .infinity)
+
+            // 2. 上一集
+            Button {
+                vm.previousTrack()
+            } label: {
+                Image(systemName: "backward.end.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.88))
+
+            // 3. 播放/暂停大白圆按钮
+            PlayerPlayPauseButton(progress: vm.progress, resolving: vm.playbackResolving) {
+                vm.togglePlayback()
+            }
+            .frame(maxWidth: .infinity)
+
+            // 4. 下一集
+            Button {
+                vm.nextTrack()
+            } label: {
+                Image(systemName: "forward.end.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.88))
+
+            // 5. 播放列表
+            Button {
+                showQueueSheet = true
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        .font(.system(size: 20, weight: .regular))
+                    Text("播放列表")
+                        .font(.system(size: 11, weight: .regular))
+                }
+                .foregroundStyle(Color.white.opacity(0.84))
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.90))
         }
-        .buttonStyle(PressableButtonStyle(scale: 0.97))
     }
 }
 
 // MARK: - Isolated Player Subviews
+
+private struct XimalayaProgressRow: View {
+    @ObservedObject var progress: PlaybackProgressStore
+    let onSeek: (Int64) -> Void
+    let onSkipBackward: () -> Void
+    let onSkipForward: () -> Void
+
+    @State private var isDragging = false
+    @State private var dragFraction: Double = 0
+
+    var body: some View {
+        let total = max(1.0, Double(progress.durationMs))
+        let liveFraction = max(0, min(1, Double(progress.positionMs) / total))
+        let fraction = isDragging ? dragFraction : liveFraction
+        let displayPosMs = Int64(fraction * total)
+        let timeLabel = "\(Formatters.durationMs(displayPosMs))/\(Formatters.durationMs(progress.durationMs))"
+
+        HStack(spacing: 12) {
+            Button(action: onSkipBackward) {
+                Image(systemName: "gobackward.15")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(Color.white.opacity(0.86))
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.88))
+
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let pillWidth: CGFloat = min(98, max(78, width * 0.34))
+                let usable = max(1, width - pillWidth)
+                let pillX = usable * fraction
+
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.26))
+                        .frame(height: isDragging ? 4.5 : 3)
+
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.95))
+                        .frame(width: max(4, pillX + pillWidth * 0.5), height: isDragging ? 4.5 : 3)
+
+                    Text(timeLabel)
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Color.black.opacity(0.86))
+                        .frame(width: pillWidth, height: 22)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.white)
+                                .shadow(color: .black.opacity(0.24), radius: 4, y: 2)
+                        )
+                        .offset(x: pillX)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { val in
+                            if !isDragging {
+                                withAnimation(AppAnimation.quick) { isDragging = true }
+                            }
+                            dragFraction = max(0, min(1, Double(val.location.x / width)))
+                        }
+                        .onEnded { val in
+                            let finalFrac = max(0, min(1, Double(val.location.x / width)))
+                            onSeek(Int64(finalFrac * total))
+                            withAnimation(AppAnimation.quick) { isDragging = false }
+                        }
+                )
+            }
+            .frame(height: 28)
+
+            Button(action: onSkipForward) {
+                Image(systemName: "goforward.30")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(Color.white.opacity(0.86))
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.88))
+        }
+    }
+}
 
 private struct PlayerArtworkView: View {
     let coverUrl: String?
@@ -756,26 +846,26 @@ private struct PlayerArtworkView: View {
 
     var body: some View {
         ZStack {
-            CoverImage(urlString: coverUrl, size: size, cornerRadius: 20, onImageLoaded: onImageLoaded)
+            CoverImage(urlString: coverUrl, size: size, cornerRadius: 16, onImageLoaded: onImageLoaded)
                 .overlay {
                     if danmakuEnabled && !entries.isEmpty {
                         CoverDanmakuCanvas(entries: entries, isPlaying: progress.isPlaying)
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                 }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
                 )
                 .shadow(
-                    color: .black.opacity(progress.isPlaying ? 0.42 : 0.22),
-                    radius: progress.isPlaying ? 24 : 10,
-                    y: progress.isPlaying ? 14 : 6
+                    color: .black.opacity(progress.isPlaying ? 0.38 : 0.20),
+                    radius: progress.isPlaying ? 22 : 10,
+                    y: progress.isPlaying ? 12 : 6
                 )
-                .scaleEffect(progress.isPlaying ? 1.0 : 0.93)
+                .scaleEffect(progress.isPlaying ? 1.0 : 0.94)
                 .animation(AppAnimation.nowPlayingCurve, value: progress.isPlaying)
         }
-        .frame(height: size + 8)
+        .frame(height: size + 6)
     }
 }
 
@@ -789,13 +879,13 @@ private struct PlayerPlayPauseButton: View {
             ZStack {
                 Circle()
                     .fill(Color.white)
-                    .frame(width: 68, height: 68)
-                    .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+                    .frame(width: 64, height: 64)
+                    .shadow(color: .black.opacity(0.26), radius: 12, y: 5)
                 if resolving {
                     ProgressView().tint(.black)
                 } else {
                     Image(systemName: progress.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 28, weight: .bold))
+                        .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(Color.black)
                         .offset(x: progress.isPlaying ? 0 : 2)
                 }
@@ -805,34 +895,33 @@ private struct PlayerPlayPauseButton: View {
     }
 }
 
-private struct SleepToolButton: View {
+private struct SleepTransportButton: View {
     @ObservedObject var progress: PlaybackProgressStore
-    let sleepAtTrackEnd: Bool
+    let remainingTracks: Int
     let action: () -> Void
 
     var body: some View {
-        let active = sleepAtTrackEnd || progress.sleepRemainingSeconds > 0
         let label: String = {
-            if sleepAtTrackEnd { return "播完停" }
-            if progress.sleepRemainingSeconds > 0 { return "\(max(1, progress.sleepRemainingSeconds / 60))分" }
-            return "定时"
+            if remainingTracks == 1 { return "播完停" }
+            if remainingTracks > 1 { return "播完\(remainingTracks)集" }
+            if progress.sleepRemainingSeconds > 0 {
+                let mins = max(1, (progress.sleepRemainingSeconds + 59) / 60)
+                return "\(mins)分钟"
+            }
+            return "定时关闭"
         }()
         Button(action: action) {
             VStack(spacing: 5) {
-                Image(systemName: "moon.zzz")
-                    .font(.system(size: 17, weight: active ? .semibold : .regular))
+                Image(systemName: "clock")
+                    .font(.system(size: 20, weight: .regular))
                 Text(label)
-                    .font(.caption2.weight(active ? .semibold : .regular))
+                    .font(.system(size: 11, weight: .regular))
+                    .lineLimit(1)
             }
-            .foregroundStyle(active ? Color.white : Color.white.opacity(0.62))
+            .foregroundStyle(Color.white.opacity(0.84))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(active ? Color.white.opacity(0.14) : Color.clear)
-            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle(scale: 0.90))
     }
 }
 
@@ -886,140 +975,257 @@ private struct CoverDanmakuCanvas: View {
     }
 }
 
-// MARK: - Speed, Sleep, Trim, Effect, Comments, Queue Sheets
+// MARK: - Ximalaya-Style Speed Ruler Sheet
 
 private struct SpeedSheet: View {
     @ObservedObject var vm: MainViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
-    private let presets: [Float] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+
+    // 0.5 ... 3.0 in 0.1 increments (26 ticks)
+    private let tickValues: [Float] = stride(from: 5, through: 30, by: 1).map { Float($0) / 10.0 }
+    private let quickPresets: [Float] = [0.5, 1.0, 1.5, 2.0, 2.5]
     @State private var localSpeed: Float = 1.0
+    @State private var lastHapticTick: Int = -1
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 20) {
-                Text(String(format: "%.2f×", localSpeed))
-                    .font(.largeTitle.monospacedDigit().bold())
+        VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                Text(String(format: "倍速播放 × %.1f", localSpeed))
+                    .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(palette.textPrimary)
+
+                Image(systemName: "arrowtriangle.down.fill")
+                    .font(.system(size: 8))
                     .foregroundStyle(palette.primary)
+            }
+            .padding(.top, 18)
+            .padding(.bottom, 10)
 
-                Slider(
-                    value: $localSpeed,
-                    in: 0.5...3.0,
-                    step: 0.05,
-                    onEditingChanged: { editing in
-                        if !editing { vm.setSpeed(localSpeed) }
-                    }
-                )
-                .tint(palette.primary)
+            // Interactive tick ruler
+            GeometryReader { geo in
+                let count = tickValues.count
+                let paddingX: CGFloat = 22
+                let usableW = max(1, geo.size.width - paddingX * 2)
+                let stepW = usableW / CGFloat(max(1, count - 1))
+                let activeIdx = max(0, min(count - 1, Int(((localSpeed - 0.5) * 10.0).rounded())))
 
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                    ForEach(presets, id: \.self) { val in
-                        let selected = abs(localSpeed - val) < 0.02
-                        Button {
-                            localSpeed = val
-                            vm.setSpeed(val)
-                        } label: {
-                            Text(String(format: "%.2g×", val))
-                                .font(.subheadline.monospacedDigit().weight(selected ? .bold : .medium))
-                                .foregroundStyle(selected ? palette.onPrimaryContainer : palette.textPrimary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .fill(selected ? palette.primaryContainer : palette.cardHigh)
+                ZStack(alignment: .topLeading) {
+                    ForEach(0..<count, id: \.self) { idx in
+                        let val = tickValues[idx]
+                        let isMajor = idx % 5 == 0
+                        let isActive = idx == activeIdx
+                        let x = paddingX + CGFloat(idx) * stepW
+
+                        VStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(isActive ? palette.primary : palette.outline.opacity(isMajor ? 0.85 : 0.45))
+                                .frame(
+                                    width: isActive ? 3 : (isMajor ? 2 : 1.5),
+                                    height: isActive ? 32 : (isMajor ? 24 : 16)
                                 )
+                                .frame(height: 34, alignment: .center)
+
+                            if isMajor {
+                                Text(String(format: "%.1f", val))
+                                    .font(.system(size: 11, weight: isActive ? .semibold : .regular).monospacedDigit())
+                                    .foregroundStyle(isActive ? palette.primary : palette.textSecondary)
+                            }
                         }
-                        .buttonStyle(.plain)
+                        .frame(width: 28)
+                        .position(x: x, y: 28)
                     }
                 }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { val in
+                            let raw = (val.location.x - paddingX) / stepW
+                            let idx = max(0, min(count - 1, Int(raw.rounded())))
+                            let chosen = tickValues[idx]
+                            if idx != lastHapticTick {
+                                lastHapticTick = idx
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                            localSpeed = chosen
+                            vm.setSpeed(chosen)
+                        }
+                )
+            }
+            .frame(height: 60)
 
-                Button("恢复 1.00×") {
-                    localSpeed = 1.0
-                    vm.setSpeed(1.0)
+            // 5 circular quick-select pills matching Ximalaya
+            HStack(spacing: 0) {
+                ForEach(quickPresets, id: \.self) { val in
+                    let selected = abs(localSpeed - val) < 0.04
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        localSpeed = val
+                        vm.setSpeed(val)
+                    } label: {
+                        Text(String(format: "%.1f倍", val))
+                            .font(.system(size: 13, weight: selected ? .semibold : .regular).monospacedDigit())
+                            .foregroundStyle(selected ? palette.primary : palette.textPrimary)
+                            .frame(width: 54, height: 54)
+                            .background(
+                                Circle()
+                                    .stroke(selected ? palette.primary : palette.outline.opacity(0.6), lineWidth: selected ? 1.4 : 0.8)
+                            )
+                    }
+                    .buttonStyle(PressableButtonStyle(scale: 0.92))
+                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                Spacer()
             }
-            .padding()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.background.ignoresSafeArea())
-            .onAppear { localSpeed = vm.playSpeed }
-            .navigationTitle("播放倍速")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.semibold)
-                }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+
+            Divider()
+
+            Button {
+                dismiss()
+            } label: {
+                Text("取消")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .background(palette.card.ignoresSafeArea())
+        .onAppear {
+            localSpeed = vm.playSpeed
+            lastHapticTick = Int(((vm.playSpeed - 0.5) * 10.0).rounded())
         }
     }
 }
+
+// MARK: - Ximalaya-Style Sleep Timer Radio Sheet
 
 private struct SleepTimerSheet: View {
     @ObservedObject var vm: MainViewModel
     @ObservedObject var progress: PlaybackProgressStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
+
+    @State private var showCustomAlert = false
     @State private var customMinutes: String = ""
 
-    var body: some View {
-        NavigationStack {
-            List {
-                if vm.sleepAtTrackEnd {
-                    Section {
-                        Text("当前：本集播完后自动暂停").foregroundStyle(palette.primary)
-                    }
-                } else if progress.sleepRemainingSeconds > 0 {
-                    Section {
-                        Text("当前剩余：\(Formatters.durationSeconds(Double(progress.sleepRemainingSeconds)))")
-                            .monospacedDigit()
-                            .foregroundStyle(palette.primary)
-                    }
-                }
+    private let minuteOptions = [10, 20, 30, 60, 90]
 
-                Section("快捷定时") {
-                    ForEach([15, 30, 45, 60], id: \.self) { mins in
-                        Button("\(mins) 分钟后暂停") {
+    private var isOff: Bool {
+        vm.sleepRemainingTracks == 0 && progress.sleepRemainingSeconds <= 0
+    }
+
+    private var isCustomMinutesSelected: Bool {
+        vm.sleepRemainingTracks == 0 &&
+            progress.sleepRemainingSeconds > 0 &&
+            !minuteOptions.contains(vm.sleepSelectedMinutes)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 0) {
+                    radioRow(title: "不开启", selected: isOff) {
+                        vm.cancelSleepTimer()
+                        dismiss()
+                    }
+                    radioRow(title: "播完当前声音", selected: vm.sleepRemainingTracks == 1) {
+                        vm.setSleepAfterTracks(1)
+                        dismiss()
+                    }
+                    radioRow(title: "播完 2 集声音", selected: vm.sleepRemainingTracks == 2) {
+                        vm.setSleepAfterTracks(2)
+                        dismiss()
+                    }
+                    radioRow(title: "播完 3 集声音", selected: vm.sleepRemainingTracks == 3) {
+                        vm.setSleepAfterTracks(3)
+                        dismiss()
+                    }
+                    ForEach(minuteOptions, id: \.self) { mins in
+                        let selected = vm.sleepRemainingTracks == 0 &&
+                            progress.sleepRemainingSeconds > 0 &&
+                            vm.sleepSelectedMinutes == mins
+                        radioRow(title: "\(mins) 分钟后", selected: selected) {
                             vm.setSleepTimer(minutes: mins)
                             dismiss()
                         }
                     }
-                    Button("本集播完后暂停") {
-                        vm.setSleepAtTrackEnd()
-                        dismiss()
+                    radioRow(
+                        title: isCustomMinutesSelected
+                            ? "自定义（剩余 \(Formatters.durationSeconds(Double(progress.sleepRemainingSeconds)))）"
+                            : "自定义",
+                        selected: isCustomMinutesSelected
+                    ) {
+                        customMinutes = ""
+                        showCustomAlert = true
                     }
                 }
+                .padding(.top, 6)
+            }
 
-                Section("自定义分钟") {
-                    HStack {
-                        TextField("输入分钟数", text: $customMinutes)
-                            .keyboardType(.numberPad)
-                        Button("确定") {
-                            if let m = Int(customMinutes), m > 0 {
-                                vm.setSleepTimer(minutes: min(m, 1440))
-                                dismiss()
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(palette.primary)
-                    }
-                }
+            Divider()
 
-                if vm.sleepAtTrackEnd || progress.sleepRemainingSeconds > 0 {
-                    Section {
-                        Button("关闭定时", role: .destructive) {
-                            vm.cancelSleepTimer()
-                            dismiss()
-                        }
-                    }
+            Button {
+                dismiss()
+            } label: {
+                Text("关闭")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .background(palette.card.ignoresSafeArea())
+        .alert("自定义定时关闭", isPresented: $showCustomAlert) {
+            TextField("输入分钟数（1–1440）", text: $customMinutes)
+                .keyboardType(.numberPad)
+            Button("取消", role: .cancel) {}
+            Button("确定") {
+                if let m = Int(customMinutes.trimmingCharacters(in: .whitespaces)), m > 0 {
+                    vm.setSleepTimer(minutes: min(m, 1440))
+                    dismiss()
                 }
             }
-            .navigationTitle("定时关闭")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+        } message: {
+            Text("倒计时结束后将自动暂停当前音频播放。")
+        }
+    }
+
+    private func radioRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 0) {
+            Button(action: action) {
+                HStack {
+                    Text(title)
+                        .font(.system(size: 15.5, weight: selected ? .medium : .regular))
+                        .foregroundStyle(selected ? palette.primary : palette.textPrimary)
+                    Spacer()
+                    ZStack {
+                        Circle()
+                            .stroke(selected ? palette.primary : palette.outline.opacity(0.8), lineWidth: 1.4)
+                            .frame(width: 20, height: 20)
+                        if selected {
+                            Circle()
+                                .fill(palette.primary)
+                                .frame(width: 12, height: 12)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .frame(height: 48)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+
+            Divider()
+                .padding(.horizontal, 16)
+                .opacity(0.55)
         }
     }
 }
@@ -1280,178 +1486,356 @@ private struct CommentsSheet: View {
     }
 }
 
-private struct QueueSheet: View {
+// MARK: - Ximalaya-Style Playback List Sheet (播放列表 · 双向分页续载)
+
+private struct PlaybackListSheet: View {
     @ObservedObject var vm: MainViewModel
-    let artworkColors: ArtworkColors
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
-    @State private var showTierPicker = false
+    @State private var didInitialScroll = false
+    @State private var allowTopAutoLoad = false
+
+    private var displayedTracks: [Track] {
+        let base = vm.visibleQueue
+        return vm.queueReversed ? Array(base.reversed()) : base
+    }
+
+    private var isSubscribed: Bool {
+        guard let aid = vm.playingTrack?.albumKey, !aid.isEmpty else { return false }
+        return vm.subscribedAlbumIds.contains(aid)
+    }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                LinearGradient(
-                    colors: [artworkColors.secondary.opacity(0.75), Color(white: 0.08)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
+        VStack(spacing: 0) {
+            albumHeader
+            Divider().opacity(0.6)
+            subControlBar
+            Divider().opacity(0.5)
 
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        let visible = vm.visibleQueue
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(visible.enumerated()), id: \.element.id) { idx, track in
-                                let isCurrent = vm.playingTrack?.id == track.id
-                                let displayNum = track.officialPosition ?? track.orderNo ?? (vm.queueRangeStart + idx)
-                                Button {
-                                    vm.selectQueueTrack(track)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        if isCurrent {
-                                            PlayingIndicator(isPlaying: vm.progress.isPlaying, color: .white)
-                                                .frame(width: 28, height: 14)
-                                        } else {
-                                            Text("\(displayNum)")
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(Color.white.opacity(0.48))
-                                                .frame(width: 28, alignment: .leading)
-                                        }
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(track.title)
-                                                .font(.subheadline.weight(isCurrent ? .semibold : .regular))
-                                                .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.88))
-                                                .lineLimit(1)
-                                            if track.duration > 0 {
-                                                Text(Formatters.durationSeconds(track.duration))
-                                                    .font(.caption2.monospacedDigit())
-                                                    .foregroundStyle(Color.white.opacity(0.50))
-                                            }
-                                        }
-                                        Spacer()
-                                        if isCurrent {
-                                            Text("播放中")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(Color.white.opacity(0.85))
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 2)
-                                                .background(Capsule().fill(Color.white.opacity(0.18)))
-                                        }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    let tracks = displayedTracks
+                    LazyVStack(spacing: 0) {
+                        // Top bidirectional loader (scroll UP to load earlier episodes)
+                        if !vm.queueReversed && vm.hasPreviousQueueItems {
+                            topLoaderRow(tracks: tracks, proxy: proxy)
+                        } else if vm.queueReversed && vm.hasMoreQueueItems {
+                            bottomLoaderRow
+                        }
+
+                        ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                            let isCurrent = vm.playingTrack?.id == track.id
+                            let dl = vm.downloadTask(for: track.id)
+
+                            VStack(spacing: 0) {
+                                HStack(spacing: 12) {
+                                    if isCurrent {
+                                        PlayingIndicator(isPlaying: vm.progress.isPlaying, color: UIColor(palette.primary))
+                                            .frame(width: 18, height: 14)
                                     }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 11)
-                                    .background(isCurrent ? Color.white.opacity(0.12) : Color.clear)
-                                    .contentShape(Rectangle())
+
+                                    Text(track.title)
+                                        .font(.system(size: 15, weight: isCurrent ? .semibold : .regular))
+                                        .foregroundStyle(isCurrent ? palette.primary : palette.textPrimary)
+                                        .lineLimit(1)
+
+                                    Spacer(minLength: 8)
+
+                                    Button {
+                                        if dl == nil {
+                                            vm.downloadTracks([track])
+                                        }
+                                    } label: {
+                                        Image(systemName: dl?.state == .done ? "checkmark.circle.fill" : "arrow.down.circle")
+                                            .font(.system(size: 18))
+                                            .foregroundStyle(dl?.state == .done ? palette.primary : palette.textSecondary.opacity(0.65))
+                                            .frame(width: 30, height: 30)
+                                    }
+                                    .disabled(dl != nil)
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
-                                .id(track.id)
-                                .onAppear {
-                                    if idx >= visible.count - 5 && vm.hasMoreQueueItems && !vm.queueLoadingMore {
-                                        vm.loadMoreQueueItems(step: 50)
-                                    }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 13)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    vm.selectQueueTrack(track)
                                 }
 
                                 Divider()
-                                    .overlay(Color.white.opacity(0.08))
-                                    .padding(.leading, 56)
+                                    .padding(.leading, 16)
+                                    .opacity(0.5)
                             }
-
-                            // Bottom infinite-load footer (+50 per scroll)
-                            Group {
-                                if vm.queueLoadingMore {
-                                    HStack(spacing: 8) {
-                                        ProgressView().tint(.white)
-                                        Text("正在加载后续 50 集…")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.white.opacity(0.65))
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 16)
-                                } else if vm.hasMoreQueueItems {
-                                    Button {
-                                        vm.loadMoreQueueItems(step: 50)
-                                    } label: {
-                                        Text("继续加载后续 50 集")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(Color.white.opacity(0.75))
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 14)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .onAppear {
+                            .id(track.id)
+                            .onAppear {
+                                if !vm.queueReversed {
+                                    if idx >= tracks.count - 5 && vm.hasMoreQueueItems && !vm.queueLoadingMore {
                                         vm.loadMoreQueueItems(step: 50)
                                     }
-                                } else if !visible.isEmpty {
-                                    Text("已显示至最后一集（共 \(vm.queueDisplayTotal) 集）")
-                                        .font(.caption2)
-                                        .foregroundStyle(Color.white.opacity(0.42))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 16)
+                                } else {
+                                    if idx >= tracks.count - 5 && vm.hasPreviousQueueItems && !vm.queueLoadingPrevious {
+                                        Task { await vm.loadPreviousQueueItems(step: 50) }
+                                    }
                                 }
                             }
                         }
-                        .padding(.bottom, 20)
+
+                        // Bottom bidirectional loader (scroll DOWN to load newer episodes)
+                        if !vm.queueReversed {
+                            bottomLoaderRow
+                        } else if vm.hasPreviousQueueItems {
+                            topLoaderRow(tracks: tracks, proxy: proxy)
+                        }
                     }
-                    .onAppear {
-                        vm.prepareQueueForPresentation()
-                        if let currentId = vm.playingTrack?.id {
-                            DispatchQueue.main.async {
+                    .padding(.bottom, 12)
+                }
+                .refreshable {
+                    let anchorId = displayedTracks.first?.id
+                    if !vm.queueReversed {
+                        await vm.loadPreviousQueueItems(step: 50)
+                    } else {
+                        vm.loadMoreQueueItems(step: 50)
+                    }
+                    if let anchorId {
+                        proxy.scrollTo(anchorId, anchor: .top)
+                    }
+                }
+                .onAppear {
+                    vm.prepareQueueForPresentation()
+                    if !didInitialScroll, let currentId = vm.playingTrack?.id {
+                        didInitialScroll = true
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(currentId, anchor: .top)
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                            allowTopAutoLoad = true
+                        }
+                    } else {
+                        allowTopAutoLoad = true
+                    }
+                }
+                .onChange(of: vm.queueReversed) { _ in
+                    if let currentId = vm.playingTrack?.id {
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(currentId, anchor: .top)
+                        }
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if let currentId = vm.playingTrack?.id {
+                        Button {
+                            vm.prepareQueueForPresentation()
+                            withAnimation(AppAnimation.snappy) {
                                 proxy.scrollTo(currentId, anchor: .top)
                             }
+                        } label: {
+                            Image(systemName: "scope")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(palette.primary)
+                                .frame(width: 40, height: 40)
+                                .background(
+                                    Circle()
+                                        .fill(palette.card)
+                                        .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                                )
                         }
+                        .buttonStyle(PressableButtonStyle(scale: 0.92))
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 12)
                     }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            HStack(spacing: 10) {
-                                if vm.queueAll.count > 100 {
-                                    let shown = vm.visibleQueue
-                                    let firstEp = shown.first?.officialPosition ?? shown.first?.orderNo ?? vm.queueRangeStart
-                                    let lastEp = shown.last?.officialPosition ?? shown.last?.orderNo ?? vm.queueRangeEnd
-                                    Button("\(firstEp)-\(lastEp)") {
-                                        showTierPicker = true
-                                    }
-                                }
-                                if let currentId = vm.playingTrack?.id {
-                                    Button {
-                                        vm.prepareQueueForPresentation()
-                                        withAnimation(AppAnimation.snappy) {
-                                            proxy.scrollTo(currentId, anchor: .top)
-                                        }
-                                    } label: {
-                                        Image(systemName: "scope")
-                                    }
-                                }
+                }
+            }
+
+            Divider()
+
+            Button {
+                dismiss()
+            } label: {
+                Text("关闭")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .background(palette.card.ignoresSafeArea())
+    }
+
+    private var albumHeader: some View {
+        let track = vm.playingTrack
+        return HStack(spacing: 12) {
+            Button {
+                if let track, !track.albumKey.isEmpty {
+                    let seed = try? Album(
+                        rawId: track.albumKey,
+                        title: track.album,
+                        artist: track.artist,
+                        artistUid: track.artistUid,
+                        coverUrl: track.coverUrl
+                    )
+                    dismiss()
+                    vm.playerOpen = false
+                    vm.openAlbum(albumId: track.albumKey, seed: seed)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    CoverImage(urlString: track?.coverUrl, size: 48, cornerRadius: 10)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(track?.album.isEmpty == false ? track!.album : "播放列表")
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        HStack(spacing: 8) {
+                            if vm.queueDisplayTotal > 0 {
+                                Text("共 \(vm.queueDisplayTotal) 集")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(palette.textSecondary)
                             }
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            HStack(spacing: 12) {
-                                Button("清空", role: .destructive) {
-                                    vm.stopPlayback()
-                                    dismiss()
-                                }
-                                Button("完成") { dismiss() }
-                                    .fontWeight(.semibold)
+                            if let artist = track?.artist, !artist.isEmpty {
+                                Text(artist)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
                             }
                         }
                     }
                 }
             }
-            .preferredColorScheme(.dark)
-            .navigationTitle("待播列表（共 \(vm.queueDisplayTotal) 集）")
-            .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $showTierPicker) {
-                TierGridSheet(
-                    title: "待播区间",
-                    total: vm.queueAll.count,
-                    currentStart: vm.queueRangeStart,
-                    currentEnd: vm.queueRangeEnd
-                ) { s, e in
-                    vm.setQueueRange(start: s, end: e)
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 6)
+
+            if let aid = track?.albumKey, !aid.isEmpty {
+                Button {
+                    vm.setSubscribed(albumId: aid, subscribed: !isSubscribed)
+                } label: {
+                    Text(isSubscribed ? "已订阅" : "+ 订阅")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isSubscribed ? palette.textSecondary : .white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(isSubscribed ? palette.cardHigh : palette.primary)
+                        )
                 }
-                .preferredColorScheme(palette.isDark ? .dark : .light)
-                .tint(palette.primary)
-                .presentationDetents([.medium, .large])
+                .buttonStyle(PressableButtonStyle(scale: 0.94))
             }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+    }
+
+    private var subControlBar: some View {
+        HStack {
+            Button {
+                vm.toggleQueueLoopMode()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: vm.queueLoopMode.icon)
+                        .font(.system(size: 14, weight: .medium))
+                    Text(vm.queueLoopMode.label)
+                        .font(.system(size: 14, weight: .regular))
+                }
+                .foregroundStyle(palette.textSecondary)
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Button {
+                vm.toggleQueueReversed()
+            } label: {
+                HStack(spacing: 5) {
+                    Text(vm.queueReversed ? "倒序" : "正序")
+                        .font(.system(size: 14, weight: .regular))
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .foregroundStyle(palette.textSecondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+    }
+
+    @ViewBuilder
+    private func topLoaderRow(tracks: [Track], proxy: ScrollViewProxy) -> some View {
+        Group {
+            if vm.queueLoadingPrevious {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在加载更早 50 集…")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            } else {
+                Button {
+                    let anchorId = tracks.first?.id
+                    Task {
+                        await vm.loadPreviousQueueItems(step: 50)
+                        if let anchorId {
+                            proxy.scrollTo(anchorId, anchor: .top)
+                        }
+                    }
+                } label: {
+                    Text("下拉或点击加载更早 50 集")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.plain)
+                .onAppear {
+                    // Only trigger auto-prepend after initial scroll onto current track has settled
+                    guard allowTopAutoLoad, !vm.queueLoadingPrevious else { return }
+                    let anchorId = tracks.first?.id
+                    Task {
+                        await vm.loadPreviousQueueItems(step: 50)
+                        if let anchorId {
+                            proxy.scrollTo(anchorId, anchor: .top)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomLoaderRow: some View {
+        if vm.queueLoadingMore {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("正在加载后续 50 集…")
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+        } else if vm.hasMoreQueueItems {
+            Button {
+                vm.loadMoreQueueItems(step: 50)
+            } label: {
+                Text("继续加载后续 50 集")
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+            }
+            .buttonStyle(.plain)
+            .onAppear {
+                vm.loadMoreQueueItems(step: 50)
+            }
+        } else if !vm.queueAll.isEmpty {
+            Text("已显示全部内容（共 \(vm.queueDisplayTotal) 集）")
+                .font(.caption2)
+                .foregroundStyle(palette.textSecondary.opacity(0.65))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
         }
     }
 }

@@ -38,6 +38,25 @@ public enum MainDestination: Int, CaseIterable, Identifiable {
     }
 }
 
+public enum QueueLoopMode: String, CaseIterable {
+    case sequential
+    case repeatOne
+
+    public var label: String {
+        switch self {
+        case .sequential: return "顺序播放"
+        case .repeatOne: return "单曲循环"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .sequential: return "text.line.first.and.arrowtriangle.forward"
+        case .repeatOne: return "repeat.1"
+        }
+    }
+}
+
 public enum ListeningTabKey: String, CaseIterable, Identifiable {
     case subscriptions = "subscriptions"
     case history = "history"
@@ -205,7 +224,11 @@ public final class MainViewModel: ObservableObject {
     @Published public var queueIndex: Int = 0
     @Published public var queueRangeStart: Int = 1
     @Published public var queueRangeEnd: Int = 100
+    @Published public var queueAlbumTotal: Int = 0
     @Published public var queueLoadingMore: Bool = false
+    @Published public var queueLoadingPrevious: Bool = false
+    @Published public var queueReversed: Bool = false
+    @Published public var queueLoopMode: QueueLoopMode = .sequential
     @Published public var playbackResolving: Bool = false
 
     @Published public var qualitySetting: String = "auto"
@@ -223,7 +246,9 @@ public final class MainViewModel: ObservableObject {
 
     // Sleep timer
     @Published public var sleepDeadline: Date?
-    @Published public var sleepAtTrackEnd: Bool = false
+    @Published public var sleepRemainingTracks: Int = 0
+    @Published public var sleepSelectedMinutes: Int = 0
+    public var sleepAtTrackEnd: Bool { sleepRemainingTracks > 0 }
 
     // Comments
     @Published public var commentsOpen: Bool = false
@@ -236,8 +261,7 @@ public final class MainViewModel: ObservableObject {
     private var commentsTrackNumber: String = ""
     private var danmakuCache: [String: [DanmakuEntry]] = [:]
     private var queueAlbumId: String = ""
-    private var queueAlbumTotal: Int = 0
-    private var queueNextPage: Int = 2
+    private var queueLoadedPages: Set<Int> = []
     private var isInBackground: Bool = false
 
     private var playSeq: Int = 0
@@ -327,8 +351,27 @@ public final class MainViewModel: ObservableObject {
         return min((queueAlbumTotal + XmlyIdentifiers.albumPageSize - 1) / XmlyIdentifiers.albumPageSize, 60)
     }
 
+    private var firstLoadedOfficialPosition: Int {
+        queueAll.first?.officialPosition ?? queueAll.first?.orderNo ?? 1
+    }
+
+    private var lastLoadedOfficialPosition: Int {
+        queueAll.last?.officialPosition ?? queueAll.last?.orderNo ?? queueAll.count
+    }
+
+    public var hasPreviousAlbumQueuePages: Bool {
+        guard !queueAlbumId.isEmpty else { return false }
+        return firstLoadedOfficialPosition > 1
+    }
+
     public var hasMoreAlbumQueuePages: Bool {
-        !queueAlbumId.isEmpty && queueTotalPages > 0 && queueNextPage <= queueTotalPages
+        guard !queueAlbumId.isEmpty else { return false }
+        if queueAlbumTotal <= 0 { return true }
+        return lastLoadedOfficialPosition < queueAlbumTotal
+    }
+
+    public var hasPreviousQueueItems: Bool {
+        queueRangeStart > 1 || hasPreviousAlbumQueuePages
     }
 
     public var hasMoreQueueItems: Bool {
@@ -411,11 +454,32 @@ public final class MainViewModel: ObservableObject {
         guard let session = container.playSession() else { return }
         playingTrack = session.track
         queueAll = session.queue
-        queueIndex = session.index
+        queueIndex = max(0, min(session.index, max(0, session.queue.count - 1)))
         progress.positionMs = session.positionMs
         progress.durationMs = Int64(max(0, session.track.duration) * 1000)
         playingQuality = session.quality
-        syncQueueRangeForIndex(session.index)
+        queueAlbumId = session.track.albumKey
+        queueAlbumTotal = 0
+        queueLoadedPages = []
+        syncQueueRangeForIndex(queueIndex)
+
+        if !queueAlbumId.isEmpty {
+            let aid = queueAlbumId
+            Task { [weak self] in
+                await self?.refreshQueueAlbumMetadataIfNeeded(albumId: aid)
+            }
+        }
+    }
+
+    private func refreshQueueAlbumMetadataIfNeeded(albumId: String) async {
+        guard !albumId.isEmpty, queueAlbumId == albumId else { return }
+        guard let client = try? container.client(container.activeAccount) else { return }
+        let total = await client.albumTrackCount(albumId: albumId)
+        guard queueAlbumId == albumId else { return }
+        if total > queueAlbumTotal {
+            queueAlbumTotal = total
+        }
+        maybeFetchNextQueuePage()
     }
 
     public func showToast(_ message: String) {
@@ -529,10 +593,16 @@ public final class MainViewModel: ObservableObject {
                 let threshold = max(2_000, durMs - outroMs)
                 if posMs >= threshold {
                     outroSkippedTrackId = track.id
-                    if sleepAtTrackEnd {
-                        sleepAtTrackEnd = false
-                        player.pause()
-                        showToast("本集已播完，已暂停播放")
+                    if sleepRemainingTracks > 0 {
+                        sleepRemainingTracks -= 1
+                        if sleepRemainingTracks == 0 {
+                            player.pause()
+                            showToast("定时已到，已暂停播放")
+                            return
+                        }
+                    }
+                    if queueLoopMode == .repeatOne {
+                        startTrack(track, resumePositionMs: 0, resetRecovery: true)
                     } else if queueIndex + 1 < queueAll.count {
                         nextTrack()
                     } else {
@@ -1022,7 +1092,7 @@ public final class MainViewModel: ObservableObject {
     public func playSingle(_ track: Track, resumePositionMs: Int64 = 0) {
         queueAlbumId = ""
         queueAlbumTotal = 1
-        queueNextPage = 2
+        queueLoadedPages = []
         playQueue([track], index: 0, resumePositionMs: resumePositionMs)
     }
 
@@ -1070,7 +1140,7 @@ public final class MainViewModel: ObservableObject {
         if let idx = list.firstIndex(where: { $0.id == track.id }) {
             queueAlbumId = ""
             queueAlbumTotal = list.count
-            queueNextPage = 2
+            queueLoadedPages = []
             playQueue(list, index: idx, resumePositionMs: 0)
         } else {
             playSingle(track)
@@ -1105,19 +1175,45 @@ public final class MainViewModel: ObservableObject {
         queueRangeEnd = clampedEnd
     }
 
-    /// Re-anchors the queue sheet to start from the currently playing episode forward (100 episodes),
-    /// and pre-fetches the next album page if fewer than 100 upcoming episodes are loaded locally.
+    public func toggleQueueLoopMode() {
+        queueLoopMode = (queueLoopMode == .sequential) ? .repeatOne : .sequential
+        showToast("已切换为\(queueLoopMode.label)")
+    }
+
+    public func toggleQueueReversed() {
+        queueReversed.toggle()
+    }
+
+    /// Re-anchors the playback list around the currently playing episode (up to 15 tracks above for
+    /// instant upward scroll + 85 tracks below = 100-item window), and fetches real album total/next
+    /// page if needed (especially after cold session restore).
     public func prepareQueueForPresentation() {
         guard !queueAll.isEmpty else { return }
+        if queueAlbumId.isEmpty, let aid = playingTrack?.albumKey, !aid.isEmpty {
+            queueAlbumId = aid
+        }
         syncQueueRangeForIndex(queueIndex)
-        let remainingVisible = queueRangeEnd - queueRangeStart + 1
-        if remainingVisible < 100 && hasMoreAlbumQueuePages {
-            loadMoreQueueItems(step: 100 - remainingVisible)
+
+        if !queueAlbumId.isEmpty && queueAlbumTotal <= queueAll.count {
+            let aid = queueAlbumId
+            Task { [weak self] in
+                await self?.refreshQueueAlbumMetadataIfNeeded(albumId: aid)
+                guard let self, self.queueAlbumId == aid else { return }
+                let upcoming = self.queueRangeEnd - (self.queueIndex + 1)
+                if upcoming < 30 && self.hasMoreAlbumQueuePages {
+                    self.loadMoreQueueItems(step: 50)
+                }
+            }
+        } else {
+            let upcoming = queueRangeEnd - (queueIndex + 1)
+            if upcoming < 30 && hasMoreAlbumQueuePages {
+                loadMoreQueueItems(step: 50)
+            }
         }
     }
 
-    /// Expands the visible queue by `step` (default 50) episodes downward,
-    /// fetching additional album pages automatically when reaching the end of loaded tracks.
+    /// Expands the visible queue DOWNWARD by `step` (default 50) episodes,
+    /// fetching the next album API page automatically when reaching the end of loaded tracks.
     public func loadMoreQueueItems(step: Int = 50) {
         guard !queueAll.isEmpty else { return }
         let desiredEnd = queueRangeEnd + max(1, step)
@@ -1125,30 +1221,78 @@ public final class MainViewModel: ObservableObject {
             queueRangeEnd = desiredEnd
             return
         }
-        // Reveal whatever is already in memory first
         if queueRangeEnd < queueAll.count {
             queueRangeEnd = queueAll.count
         }
         guard hasMoreAlbumQueuePages, !queueLoadingMore else { return }
         let albumId = queueAlbumId
-        let targetPage = queueNextPage
+        let nextPage = (lastLoadedOfficialPosition / XmlyIdentifiers.albumPageSize) + 1
+        if queueTotalPages > 0 && nextPage > queueTotalPages { return }
+
         queueLoadingMore = true
         Task {
             defer { self.queueLoadingMore = false }
             guard let client = try? container.client(container.activeAccount),
-                  let res = try? await client.album(albumId: albumId, page: targetPage) else { return }
+                  let res = try? await client.album(albumId: albumId, page: nextPage) else { return }
             guard playingTrack?.albumKey == albumId else { return }
-            let existingIds = Set(queueAll.map { $0.id })
-            let appended = res.tracks.filter { !existingIds.contains($0.id) }
-            if !appended.isEmpty {
-                queueAll.append(contentsOf: appended)
-                queueRangeEnd = min(queueAll.count, desiredEnd)
-            }
+            queueLoadedPages.insert(nextPage)
             if res.total > queueAlbumTotal {
                 queueAlbumTotal = res.total
             }
-            queueNextPage = targetPage + 1
+            mergeAlbumTracksIntoQueue(res.tracks, expandBottomBy: step)
         }
+    }
+
+    /// Expands the visible queue UPWARD by `step` (default 50) earlier episodes,
+    /// fetching the previous album API page automatically when reaching the top of loaded tracks.
+    public func loadPreviousQueueItems(step: Int = 50) async {
+        guard !queueAll.isEmpty else { return }
+        if queueRangeStart > 1 {
+            queueRangeStart = max(1, queueRangeStart - max(1, step))
+            return
+        }
+        guard hasPreviousAlbumQueuePages, !queueLoadingPrevious else { return }
+        let albumId = queueAlbumId
+        let firstPos = firstLoadedOfficialPosition
+        guard firstPos > 1 else { return }
+        let prevPage = max(1, (firstPos - 2) / XmlyIdentifiers.albumPageSize + 1)
+
+        queueLoadingPrevious = true
+        defer { queueLoadingPrevious = false }
+        guard let client = try? container.client(container.activeAccount),
+              let res = try? await client.album(albumId: albumId, page: prevPage) else { return }
+        guard playingTrack?.albumKey == albumId else { return }
+        queueLoadedPages.insert(prevPage)
+        if res.total > queueAlbumTotal {
+            queueAlbumTotal = res.total
+        }
+        mergeAlbumTracksIntoQueue(res.tracks, expandTopBy: step)
+    }
+
+    private func mergeAlbumTracksIntoQueue(_ incoming: [Track], expandTopBy: Int = 0, expandBottomBy: Int = 0) {
+        let currentId = playingTrack?.id
+        let oldFirstId = queueAll.indices.contains(queueRangeStart - 1) ? queueAll[queueRangeStart - 1].id : nil
+        let oldLastId = queueAll.indices.contains(queueRangeEnd - 1) ? queueAll[queueRangeEnd - 1].id : nil
+
+        var byId = Dictionary(uniqueKeysWithValues: queueAll.map { ($0.id, $0) })
+        for t in incoming {
+            byId[t.id] = t
+        }
+        let sorted = byId.values.sorted { a, b in
+            let pa = a.officialPosition ?? a.orderNo ?? Int.max
+            let pb = b.officialPosition ?? b.orderNo ?? Int.max
+            if pa != pb { return pa < pb }
+            return a.id < b.id
+        }
+        queueAll = sorted
+        if let currentId, let newIdx = sorted.firstIndex(where: { $0.id == currentId }) {
+            queueIndex = newIdx
+        }
+        let anchorStart = oldFirstId.flatMap { id in sorted.firstIndex(where: { $0.id == id }).map { $0 + 1 } } ?? max(1, queueIndex + 1)
+        let anchorEnd = oldLastId.flatMap { id in sorted.firstIndex(where: { $0.id == id }).map { $0 + 1 } } ?? min(sorted.count, anchorStart + 99)
+
+        queueRangeStart = max(1, anchorStart - expandTopBy)
+        queueRangeEnd = min(sorted.count, max(queueRangeStart, anchorEnd + expandBottomBy))
     }
 
     private func syncQueueRangeForIndex(_ idx: Int) {
@@ -1158,45 +1302,45 @@ public final class MainViewModel: ObservableObject {
             return
         }
         let safeIdx = max(0, min(idx, queueAll.count - 1))
-        let start = safeIdx + 1
+        // Keep up to 15 episodes above current (so upward swipe immediately reveals earlier tracks)
+        // and ~85 episodes below (total 100-item window); QueueSheet scrolls straight to current row!
+        let start = max(1, (safeIdx + 1) - 15)
+        let end = min(queueAll.count, max(safeIdx + 1 + 84, start + 99))
         queueRangeStart = start
-        queueRangeEnd = min(queueAll.count, start + 99)
+        queueRangeEnd = end
     }
 
     private func expandFullAlbumQueueIfNeeded(albumId: String, total: Int) {
         queueExpandTask?.cancel()
         queueAlbumId = albumId
         queueAlbumTotal = max(total, queueAll.count)
-        let currentEndPos = queueAll.last?.officialPosition ?? queueAll.count
-        queueNextPage = (currentEndPos / XmlyIdentifiers.albumPageSize) + 1
-        // Lazily prefetch next page when fewer than 20 tracks remain after current index
+        queueLoadedPages = []
+        if let firstPos = queueAll.first?.officialPosition {
+            queueLoadedPages.insert((firstPos - 1) / XmlyIdentifiers.albumPageSize + 1)
+        }
+        if let lastPos = queueAll.last?.officialPosition {
+            queueLoadedPages.insert((lastPos - 1) / XmlyIdentifiers.albumPageSize + 1)
+        }
         maybeFetchNextQueuePage()
     }
 
     private func maybeFetchNextQueuePage() {
-        guard !queueAlbumId.isEmpty, queueAlbumTotal > 0, !queueLoadingMore else { return }
+        guard !queueAlbumId.isEmpty, !queueLoadingMore else { return }
         let remaining = queueAll.count - 1 - queueIndex
-        guard remaining <= 20 else { return }
-        let totalPages = queueTotalPages
-        guard queueNextPage <= totalPages else { return }
-        let targetPage = queueNextPage
+        guard remaining <= 20, hasMoreAlbumQueuePages else { return }
+        let nextPage = (lastLoadedOfficialPosition / XmlyIdentifiers.albumPageSize) + 1
+        if queueTotalPages > 0 && nextPage > queueTotalPages { return }
         let albumId = queueAlbumId
         queueExpandTask?.cancel()
         queueExpandTask = Task {
             guard let client = try? container.client(container.activeAccount),
-                  let res = try? await client.album(albumId: albumId, page: targetPage) else { return }
+                  let res = try? await client.album(albumId: albumId, page: nextPage) else { return }
             guard !Task.isCancelled, playingTrack?.albumKey == albumId else { return }
-            let existingIds = Set(queueAll.map { $0.id })
-            let appended = res.tracks.filter { !existingIds.contains($0.id) }
-            if !appended.isEmpty {
-                queueAll.append(contentsOf: appended)
-                // Expand visible end if the current 100-item window was clipped by previous page boundary
-                let minWindowEnd = min(queueAll.count, queueRangeStart + 99)
-                if queueRangeEnd < minWindowEnd {
-                    queueRangeEnd = minWindowEnd
-                }
+            queueLoadedPages.insert(nextPage)
+            if res.total > queueAlbumTotal {
+                queueAlbumTotal = res.total
             }
-            queueNextPage = targetPage + 1
+            mergeAlbumTracksIntoQueue(res.tracks, expandBottomBy: 50)
         }
     }
 
@@ -1317,10 +1461,16 @@ public final class MainViewModel: ObservableObject {
         guard let track = playingTrack else { return }
         if let mediaId, mediaId != track.id { return }
         syncProgress(force: true)
-        if sleepAtTrackEnd {
-            sleepAtTrackEnd = false
-            player.endBackgroundTransition()
-            showToast("本集已播完，已暂停播放")
+        if sleepRemainingTracks > 0 {
+            sleepRemainingTracks -= 1
+            if sleepRemainingTracks == 0 {
+                player.endBackgroundTransition()
+                showToast("定时已到，已暂停播放")
+                return
+            }
+        }
+        if queueLoopMode == .repeatOne {
+            startTrack(track, resumePositionMs: 0, resetRecovery: true)
             return
         }
         if queueIndex + 1 < queueAll.count {
@@ -1347,8 +1497,9 @@ public final class MainViewModel: ObservableObject {
         queueIndex = 0
         queueAlbumId = ""
         queueAlbumTotal = 0
-        queueNextPage = 2
+        queueLoadedPages = []
         queueLoadingMore = false
+        queueLoadingPrevious = false
         progress.positionMs = 0
         progress.durationMs = 0
         progress.isPlaying = false
@@ -1443,22 +1594,30 @@ public final class MainViewModel: ObservableObject {
 
     public func setSleepTimer(minutes: Int) {
         guard minutes > 0 else { cancelSleepTimer(); return }
-        sleepAtTrackEnd = false
+        sleepRemainingTracks = 0
+        sleepSelectedMinutes = minutes
         sleepDeadline = Date().addingTimeInterval(TimeInterval(minutes * 60))
         progress.sleepRemainingSeconds = minutes * 60
         showToast("将在 \(minutes) 分钟后暂停播放")
     }
 
     public func setSleepAtTrackEnd() {
+        setSleepAfterTracks(1)
+    }
+
+    public func setSleepAfterTracks(_ count: Int) {
+        guard count > 0 else { cancelSleepTimer(); return }
         sleepDeadline = nil
+        sleepSelectedMinutes = 0
         progress.sleepRemainingSeconds = 0
-        sleepAtTrackEnd = true
-        showToast("本集播完后自动暂停")
+        sleepRemainingTracks = count
+        showToast(count == 1 ? "播完当前声音后暂停" : "播完 \(count) 集声音后暂停")
     }
 
     public func cancelSleepTimer() {
         sleepDeadline = nil
-        sleepAtTrackEnd = false
+        sleepRemainingTracks = 0
+        sleepSelectedMinutes = 0
         progress.sleepRemainingSeconds = 0
         showToast("已关闭定时关闭")
     }
