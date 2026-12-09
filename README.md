@@ -107,7 +107,7 @@
 | :--- | :--- |
 | **保留与互通** | 完整复刻核心加解密（AES-CBC / RSA-1024 / 历史与活动签名）、极速版听时体系、选集网格、跳过头尾、评论弹幕、多账号切换及 JSON 备份格式 |
 | **iOS 专属新增** | 恢复**离线下载**与本地优先播放；支持**点击作者名直达分页主播主页**；专辑详情封面多源回退 + `seed` 零延迟渲染；待播列表与专辑列表底部自动 **+50 集无限续载** |
-| **UI 与交互重构** | 参考 [missuo/kumone](https://github.com/missuo/kumone) 重构视觉体系：iOS 26+ 原生 Liquid Glass 与 iOS 16–25 玻璃胶囊双轨适配、封面动态取色全屏播放页、iOS 18+ `.zoom` 原生缩放转场、合并“订阅更新”标签 |
+| **UI 与交互重构** | 原生 Apple Music 风格双轨交互：iOS 26+ 原生 Liquid Glass 与 iOS 16–25 玻璃胶囊渐进适配、封面动态取色全屏播放页、iOS 18+ `.zoom` 原生缩放转场、合并“订阅更新”标签 |
 | **架构与性能** | 移除单页全局共享详情状态，改用每页独立 `AlbumDetailLoader` 支持多级钻取与原生左滑返回；后台切换不销毁滚动视图树，彻底保留声音列表浏览位置 |
 
 ---
@@ -271,7 +271,6 @@ heap -s "$PID" | head -40 # 查看堆对象占用排行
 本项目遵循 **[GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](LICENSE)** 开源。
 
 - [angusdevgo/XMPro](https://github.com/angusdevgo/XMPro)：上游 Android 客户端，提供核心功能设计与协议参考。
-- [missuo/kumone](https://github.com/missuo/kumone)：iOS 视觉语言、Liquid Glass 双轨适配与播控交互灵感参考。
 - [teikengstudio/XMPlus](https://github.com/teikengstudio/XMPlus) & [sld272/Ximalaya-Downloader-Next](https://github.com/sld272/Ximalaya-Downloader-Next)：上游接口与登录签名算法参考。
 
 > 本项目与喜马拉雅官方无任何关联，仅供个人学习与自用研究，请使用自有合法账号并遵守相关服务条款。
