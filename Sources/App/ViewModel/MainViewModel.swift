@@ -1,0 +1,2026 @@
+import Combine
+import Darwin
+import Foundation
+import SwiftUI
+import UIKit
+
+public enum AppRoute: Hashable {
+    case album(id: String, seed: Album?)
+    case user(uid: String)
+}
+
+public enum MainDestination: Int, CaseIterable, Identifiable {
+    case home = 0
+    case listening = 1
+    case settings = 2
+
+    public var id: Int { rawValue }
+    public var title: String {
+        switch self {
+        case .home: return "主页"
+        case .listening: return "听书"
+        case .settings: return "我的"
+        }
+    }
+    public var icon: String {
+        switch self {
+        case .home: return "house"
+        case .listening: return "headphones"
+        case .settings: return "person.crop.circle"
+        }
+    }
+    public var activeIcon: String {
+        switch self {
+        case .home: return "house.fill"
+        case .listening: return "headphones"
+        case .settings: return "person.crop.circle.fill"
+        }
+    }
+}
+
+public enum ListeningTabKey: String, CaseIterable, Identifiable {
+    case subscriptions = "subscriptions"
+    case history = "history"
+    case favorites = "favorites"
+    case bookmarks = "bookmarks"
+
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .subscriptions: return "订阅更新"
+        case .history: return "历史"
+        case .favorites: return "收藏"
+        case .bookmarks: return "书签"
+        }
+    }
+
+    public static func normalize(_ raw: [String]) -> [ListeningTabKey] {
+        var kept: [ListeningTabKey] = []
+        for item in raw {
+            let mapped = (item == "updates") ? "subscriptions" : item
+            if let key = ListeningTabKey(rawValue: mapped), !kept.contains(key) {
+                kept.append(key)
+            }
+        }
+        for key in allCases where !kept.contains(key) {
+            kept.append(key)
+        }
+        return kept
+    }
+}
+
+public struct DanmakuEntry: Identifiable, Equatable {
+    public let id: String
+    public let text: String
+    public let highlighted: Bool
+}
+
+@MainActor
+public final class PlaybackProgressStore: ObservableObject {
+    @Published public var isPlaying: Bool = false
+    @Published public var positionMs: Int64 = 0
+    @Published public var durationMs: Int64 = 0
+    @Published public var sleepRemainingSeconds: Int = 0
+}
+
+@MainActor
+public final class MainViewModel: ObservableObject {
+    public let container: AppContainer
+    public let player: AudioPlayerService
+    public let loginService: XmlyLogin
+    public let progress = PlaybackProgressStore()
+
+    // MARK: - Navigation & Toast
+    @Published public var destination: MainDestination = .home
+    @Published public var homePath: [AppRoute] = []
+    @Published public var listeningPath: [AppRoute] = []
+    @Published public var settingsPath: [AppRoute] = []
+    @Published public var playerOpen: Bool = false
+    @Published public var toastMessage: String?
+    private var toastTask: Task<Void, Never>?
+
+    // MARK: - Appearance
+    @Published public var themeMode: String = "system"
+    @Published public var oledBlack: Bool = false
+    @Published public var seedColor: UInt32 = ThemePreset.defaultArgb
+
+    // MARK: - Accounts & Quota
+    @Published public var accounts: [AccountSummary] = []
+    @Published public var signedIn: Bool = false
+    @Published public var autoClaim: Bool = true
+    @Published public var quotaBusy: Bool = false
+    @Published public var rewardTiers: [RewardTier] = []
+    @Published public var rewardDiagnostics: String = ""
+
+    // MARK: - Home & Channels & Discovery
+    @Published public var channels: [HomeChannel] = []
+    @Published public var hiddenChannels: [HomeChannel] = []
+    private var allRawChannels: [HomeChannel] = []
+    @Published public var selectedChannelId: Int?
+    @Published public var tabs: [HomeTab] = []
+    @Published public var selectedTabId: Int?
+    @Published public var sections: [HomeSection] = []
+    @Published public var homeLoading: Bool = false
+    @Published public var homeError: String?
+
+    @Published public var allCategories: [HomeCategoryGroup] = []
+    @Published public var selectedCategoryId: Int = 3
+    @Published public var selectedSubcategory: String?
+    @Published public var categorySort: Int = 1
+    @Published public var categoryAlbums: [Album] = []
+    @Published public var categoryStats: [String: HomeAlbumStats] = [:]
+    @Published public var categoryHasMore: Bool = false
+    @Published public var categoryLoading: Bool = false
+    private var categoryPage: Int = 1
+    private var categorySeq: Int = 0
+
+    @Published public var novelSubcategory: String?
+    @Published public var novelSort: Int = 1
+    @Published public var novelAlbums: [Album] = []
+    @Published public var novelStats: [String: HomeAlbumStats] = [:]
+    @Published public var novelHasMore: Bool = false
+    @Published public var novelLoading: Bool = false
+    private var novelPage: Int = 1
+    private var novelSeq: Int = 0
+
+    // MARK: - Search
+    @Published public var searchQuery: String = ""
+    @Published public var searchActive: Bool = false
+    @Published public var searchKind: String = "album"
+    @Published public var searchAlbums: [Album] = []
+    @Published public var searchTracks: [Track] = []
+    @Published public var searchLoading: Bool = false
+    @Published public var searchHasMore: Bool = false
+    @Published public var searchError: String?
+    private var searchPage: Int = 1
+
+    // MARK: - Album Detail
+    @Published public var openAlbumId: String?
+    @Published public var albumInfo: Album?
+    @Published public var albumTracks: [Track] = []
+    @Published public var albumTotal: Int = 0
+    @Published public var albumLoading: Bool = false
+    @Published public var albumError: String?
+    @Published public var albumResume: HistoryRecord?
+    @Published public var albumRangeStart: Int = 1
+    @Published public var albumRangeEnd: Int = 100
+    private var loadedAlbumPages: Set<Int> = []
+
+    // MARK: - Listening Library
+    @Published public var listeningTabOrder: [ListeningTabKey] = ListeningTabKey.allCases
+    @Published public var updates: [UpdateItem] = []
+    @Published public var updatesHasMore: Bool = false
+    private var updatesNextTimeline: Int64?
+
+    @Published public var subscriptions: [SubscriptionItem] = []
+    @Published public var subscriptionsHasMore: Bool = false
+    @Published public var subscriptionTotals: [String: Int] = [:]
+    private var subscriptionsPage: Int = 1
+
+    @Published public var history: [HistoryRecord] = []
+    @Published public var localPositions: [String: [PlayPosition]] = [:]
+
+    @Published public var favorites: [Track] = []
+    @Published public var favoritesHasMore: Bool = false
+    private var favoritesPage: Int = 1
+
+    @Published public var bookmarks: [Bookmark] = []
+    @Published public var listeningLoading: Bool = false
+
+    // MARK: - Social & Anchor User Page
+    @Published public var openUserUid: String?
+    @Published public var userPage: UserPage?
+    @Published public var userLoading: Bool = false
+    @Published public var socialSheetKind: String? // "following" | "fans" | "subscriptions" | "favorites"
+    @Published public var socialUsers: [SocialUser] = []
+    @Published public var socialLoading: Bool = false
+
+    // MARK: - Downloads
+    @Published public var downloads: [DownloadTaskItem] = []
+
+    // MARK: - Playback State
+    @Published public var playingTrack: Track?
+    @Published public var playingQuality: String = ""
+    @Published public var queueAll: [Track] = []
+    @Published public var queueIndex: Int = 0
+    @Published public var queueRangeStart: Int = 1
+    @Published public var queueRangeEnd: Int = 100
+    @Published public var queueLoadingMore: Bool = false
+    @Published public var playbackResolving: Bool = false
+
+    @Published public var qualitySetting: String = "auto"
+    @Published public var effectPreset: EffectPreset = .off
+    @Published public var effectStrength: Int = 50
+    @Published public var playSpeed: Float = 1.0
+    @Published public var playVolume: Float = 1.0
+    @Published public var skipTrimEnabled: Bool = false
+    @Published public var skipTrimMode: String = "smart"
+    @Published public var introSkipSeconds: Int = 15
+    @Published public var outroSkipSeconds: Int = 15
+    @Published public var officialSkipSegment: AlbumSkipSegment?
+    @Published public var danmakuEnabled: Bool = true
+    @Published public var danmakuEntries: [DanmakuEntry] = []
+
+    // Sleep timer
+    @Published public var sleepDeadline: Date?
+    @Published public var sleepAtTrackEnd: Bool = false
+
+    // Comments
+    @Published public var commentsOpen: Bool = false
+    @Published public var comments: [Comment] = []
+    @Published public var commentsTotal: Int = 0
+    @Published public var commentsHasMore: Bool = false
+    @Published public var commentsLoading: Bool = false
+    @Published public var commentsError: String?
+    private var commentsPage: Int = 1
+    private var commentsTrackNumber: String = ""
+    private var danmakuCache: [String: [DanmakuEntry]] = [:]
+    private var queueAlbumId: String = ""
+    private var queueAlbumTotal: Int = 0
+    private var queueNextPage: Int = 2
+    private var isInBackground: Bool = false
+
+    private var playSeq: Int = 0
+    private var trackStartedAtMs: Int64 = 0
+    private var lastSyncAt: Date = .distantPast
+    private var recoveryCount: Int = 0
+    private var outroSkippedTrackId: String?
+    private var cancellables: Set<AnyCancellable> = []
+    private var tickerTask: Task<Void, Never>?
+    private var autoClaimTask: Task<Void, Never>?
+    private var queueExpandTask: Task<Void, Never>?
+
+    public static let novelPreferredSubcategories = [
+        "言情", "悬疑", "都市", "幻想", "武侠", "历史", "男生最爱", "女生最爱",
+        "仙侠幻想", "都市重生", "悬疑推理", "历史纵横", "古风言情", "宫闱宅斗",
+        "三体科幻", "出版小说", "热门小说", "免费精选",
+    ]
+
+    public init() {
+        self.container = AppContainer()
+        self.player = AudioPlayerService()
+        self.loginService = XmlyLogin(deviceOverride: container.deviceId)
+
+        loadSettingsFromContainer()
+        bindPlayerAndDownloads()
+        restoreSession()
+        startTicker()
+        startAutoClaimLoop()
+
+        Task {
+            await loadHome()
+            if signedIn {
+                await refreshListening()
+                await syncProfiles(manual: false)
+            }
+        }
+    }
+
+    deinit {
+        tickerTask?.cancel()
+        autoClaimTask?.cancel()
+        queueExpandTask?.cancel()
+    }
+
+    public var currentAccount: AccountSummary? {
+        accounts.first(where: { $0.active }) ?? accounts.first
+    }
+
+    public var subscribedAlbumIds: Set<String> {
+        Set(subscriptions.map { $0.album.id })
+    }
+
+    public var favoriteTrackIds: Set<String> {
+        Set(favorites.map { $0.id })
+    }
+
+    public var playingTitle: String? {
+        playingTrack?.title
+    }
+
+    public var isPlayingTrackFavorited: Bool {
+        guard let t = playingTrack else { return false }
+        return favoriteTrackIds.contains(t.id)
+    }
+
+    public var visibleQueue: [Track] {
+        guard !queueAll.isEmpty else { return [] }
+        let start = max(0, queueRangeStart - 1)
+        let end = min(queueAll.count - 1, max(start, queueRangeEnd - 1))
+        if start >= queueAll.count { return queueAll }
+        return Array(queueAll[start...end])
+    }
+
+    public var queueDisplayTotal: Int {
+        max(queueAlbumTotal, queueAll.count)
+    }
+
+    public var currentEpisodeDisplayNumber: Int {
+        if let t = playingTrack {
+            return t.officialPosition ?? t.orderNo ?? (queueIndex + 1)
+        }
+        return queueIndex + 1
+    }
+
+    private var queueTotalPages: Int {
+        guard queueAlbumTotal > 0 else { return 0 }
+        return min((queueAlbumTotal + XmlyIdentifiers.albumPageSize - 1) / XmlyIdentifiers.albumPageSize, 60)
+    }
+
+    public var hasMoreAlbumQueuePages: Bool {
+        !queueAlbumId.isEmpty && queueTotalPages > 0 && queueNextPage <= queueTotalPages
+    }
+
+    public var hasMoreQueueItems: Bool {
+        queueRangeEnd < queueAll.count || hasMoreAlbumQueuePages
+    }
+
+    // MARK: - Init & Binding
+
+    private func loadSettingsFromContainer() {
+        themeMode = container.themeMode()
+        oledBlack = container.oledBlack()
+        seedColor = container.seedColor()
+        autoClaim = container.autoClaim()
+        qualitySetting = container.playbackQuality()
+        effectPreset = EffectPreset.of(container.effectPreset())
+        effectStrength = container.effectStrength()
+        playSpeed = container.playSpeed()
+        playVolume = container.playVolume()
+        skipTrimEnabled = container.skipTrimEnabled()
+        skipTrimMode = container.skipTrimMode()
+        introSkipSeconds = container.introSkipSeconds()
+        outroSkipSeconds = container.outroSkipSeconds()
+        danmakuEnabled = container.danmakuEnabled()
+        listeningTabOrder = ListeningTabKey.normalize(container.listeningTabOrder())
+        player.setSpeed(playSpeed)
+        player.setVolume(playVolume)
+        refreshAccounts()
+        refreshBookmarks()
+        refreshLocalPositions()
+    }
+
+    private func bindPlayerAndDownloads() {
+        player.$isPlaying.sink { [weak self] val in
+            guard let self, self.progress.isPlaying != val else { return }
+            self.progress.isPlaying = val
+        }.store(in: &cancellables)
+
+        player.$positionMs.sink { [weak self] val in
+            guard let self, self.progress.positionMs != val else { return }
+            self.progress.positionMs = val
+        }.store(in: &cancellables)
+
+        player.$durationMs.sink { [weak self] val in
+            guard let self, val > 0, self.progress.durationMs != val else { return }
+            self.progress.durationMs = val
+        }.store(in: &cancellables)
+
+        player.$lastError.compactMap { $0 }.sink { [weak self] err in
+            guard let self else { return }
+            self.handlePlaybackFailure(message: err.message, atMs: err.positionMs)
+        }.store(in: &cancellables)
+
+        player.onTrackEnded = { [weak self] endedId in
+            Task { @MainActor in
+                self?.handleTrackEnded(mediaId: endedId)
+            }
+        }
+        player.onRemoteNext = { [weak self] in
+            Task { @MainActor in self?.nextTrack() }
+        }
+        player.onRemotePrevious = { [weak self] in
+            Task { @MainActor in self?.previousTrack() }
+        }
+        player.onRemoteToggle = { [weak self] in
+            Task { @MainActor in self?.togglePlayback() }
+        }
+        player.onUserPause = { [weak self] in
+            Task { @MainActor in self?.syncProgress(force: true) }
+        }
+
+        container.downloads.$tasks
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] list in
+                self?.downloads = list
+            }
+            .store(in: &cancellables)
+    }
+
+    private func restoreSession() {
+        guard let session = container.playSession() else { return }
+        playingTrack = session.track
+        queueAll = session.queue
+        queueIndex = session.index
+        progress.positionMs = session.positionMs
+        progress.durationMs = Int64(max(0, session.track.duration) * 1000)
+        playingQuality = session.quality
+        syncQueueRangeForIndex(session.index)
+    }
+
+    public func showToast(_ message: String) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastTask = Task {
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            if !Task.isCancelled {
+                toastMessage = nil
+            }
+        }
+    }
+
+    public func onAppInactive() {
+        syncProgress(force: true)
+        saveCurrentSession()
+        container.flushStorage()
+    }
+
+    public func onAppBackgrounded() {
+        isInBackground = true
+        syncProgress(force: true)
+        saveCurrentSession()
+        container.flushStorage()
+
+        // Aggressive memory trim for iOS background audio (Jetsam protection)
+        player.setBackgroundMode(true)
+        queueExpandTask?.cancel()
+        danmakuCache.removeAll()
+        danmakuEntries = []
+        if !commentsOpen {
+            comments = []
+            commentsTrackNumber = ""
+        }
+        if !searchActive {
+            searchAlbums = []
+            searchTracks = []
+        }
+        socialUsers = []
+        if openUserUid == nil { userPage = nil }
+        // Trim large browse feeds when backgrounded; reloads seamlessly if needed
+        if categoryAlbums.count > 20 {
+            categoryAlbums = Array(categoryAlbums.prefix(20))
+            categoryPage = 1
+            categoryHasMore = true
+        }
+        if novelAlbums.count > 20 {
+            novelAlbums = Array(novelAlbums.prefix(20))
+            novelPage = 1
+            novelHasMore = true
+        }
+        ImageCache.shared.purgeDecodedBitmapsOnly()
+        // Return freed heap pages back to the OS kernel immediately after SwiftUI tears down foreground views
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            malloc_zone_pressure_relief(nil, 0)
+        }
+    }
+
+    public func onAppForegrounded() {
+        isInBackground = false
+        player.setBackgroundMode(false)
+        container.resetConnections()
+        ImageCache.shared.notifyForegroundRestore()
+        if let track = playingTrack, danmakuEnabled, danmakuEntries.isEmpty, playerOpen {
+            prefetchDanmaku(trackNumber: track.number)
+        }
+        if signedIn {
+            Task { await refreshHistory() }
+        }
+    }
+
+    // MARK: - Ticker (Sleep Timer, Outro Skip, 60s Sync)
+
+    private func startTicker() {
+        tickerTask?.cancel()
+        tickerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self else { break }
+                self.tick()
+            }
+        }
+    }
+
+    private func tick() {
+        // Sleep timer countdown
+        if let deadline = sleepDeadline {
+            let rem = Int(ceil(deadline.timeIntervalSinceNow))
+            if rem <= 0 {
+                sleepDeadline = nil
+                progress.sleepRemainingSeconds = 0
+                if progress.isPlaying {
+                    player.pause()
+                    showToast("定时关闭已到点，已暂停播放")
+                }
+            } else if progress.sleepRemainingSeconds != rem {
+                progress.sleepRemainingSeconds = rem
+            }
+        } else if progress.sleepRemainingSeconds != 0 {
+            progress.sleepRemainingSeconds = 0
+        }
+
+        guard progress.isPlaying, let track = playingTrack else { return }
+
+        // Outro skip check
+        let durMs = progress.durationMs
+        let posMs = progress.positionMs
+        if skipTrimEnabled && durMs > 10_000 && outroSkippedTrackId != track.id {
+            let outroMs = effectiveOutroMs()
+            if outroMs > 0 {
+                let threshold = max(2_000, durMs - outroMs)
+                if posMs >= threshold {
+                    outroSkippedTrackId = track.id
+                    if sleepAtTrackEnd {
+                        sleepAtTrackEnd = false
+                        player.pause()
+                        showToast("本集已播完，已暂停播放")
+                    } else if queueIndex + 1 < queueAll.count {
+                        nextTrack()
+                    } else {
+                        player.pause()
+                    }
+                    return
+                }
+            }
+        }
+
+        // Periodic progress sync (every 60s)
+        if Date().timeIntervalSince(lastSyncAt) >= 60 {
+            syncProgress(force: false)
+            saveCurrentSession()
+        }
+    }
+
+    private func startAutoClaimLoop() {
+        autoClaimTask?.cancel()
+        autoClaimTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5 * 60 * 1_000_000_000)
+                guard let self, self.autoClaim, let active = self.container.activeAccount else { continue }
+                if self.currentAccount?.paused == true { continue }
+                _ = try? await self.container.refreshRewards(identity: active)
+                self.refreshAccounts()
+            }
+        }
+    }
+
+    // MARK: - Home & Channels & Discovery
+
+    public func loadHome() async {
+        homeLoading = true
+        homeError = nil
+        container.resetConnections()
+        do {
+            let client = try container.client(container.activeAccount)
+            let exp = XmlyExperience(client: client)
+            async let channelsReq = exp.channels()
+            async let catsReq = exp.categories()
+
+            let fetchedChannels = try await channelsReq
+            let fetchedCats = (try? await catsReq) ?? []
+            allRawChannels = fetchedChannels
+            applyChannelPreferences()
+            if !fetchedCats.isEmpty {
+                allCategories = fetchedCats
+            }
+
+            if selectedChannelId == nil || !channels.contains(where: { $0.pageId == selectedChannelId }) {
+                selectedChannelId = channels.first?.pageId
+            }
+            if let cid = selectedChannelId {
+                await selectChannel(pageId: cid, force: true)
+            }
+            if !allCategories.isEmpty && categoryAlbums.isEmpty {
+                await loadCategoryAlbums(reset: true)
+            }
+        } catch {
+            homeError = error.localizedDescription
+        }
+        homeLoading = false
+    }
+
+    private func applyChannelPreferences() {
+        let (order, hiddenSet) = container.channelPreferences()
+        var ordered: [HomeChannel] = []
+        var hidden: [HomeChannel] = []
+        let byId = Dictionary(uniqueKeysWithValues: allRawChannels.map { ($0.pageId, $0) })
+        var placed: Set<Int> = []
+
+        for id in order {
+            guard let ch = byId[id] else { continue }
+            placed.insert(id)
+            if hiddenSet.contains(id) {
+                hidden.append(ch)
+            } else {
+                ordered.append(ch)
+            }
+        }
+        for ch in allRawChannels where !placed.contains(ch.pageId) {
+            if hiddenSet.contains(ch.pageId) {
+                hidden.append(ch)
+            } else {
+                ordered.append(ch)
+            }
+        }
+        if ordered.isEmpty, let first = hidden.first {
+            ordered = [first]
+            hidden.removeFirst()
+        }
+        channels = ordered
+        hiddenChannels = hidden
+    }
+
+    public func moveChannel(pageId: Int, delta: Int) {
+        guard let idx = channels.firstIndex(where: { $0.pageId == pageId }) else { return }
+        let target = idx + delta
+        guard channels.indices.contains(target) else { return }
+        channels.swapAt(idx, target)
+        saveChannelPreferences()
+    }
+
+    public func hideChannel(pageId: Int) {
+        guard channels.count > 1, let idx = channels.firstIndex(where: { $0.pageId == pageId }) else {
+            showToast("至少保留 1 个频道")
+            return
+        }
+        let ch = channels.remove(at: idx)
+        hiddenChannels.append(ch)
+        saveChannelPreferences()
+        if selectedChannelId == pageId, let first = channels.first {
+            Task { await selectChannel(pageId: first.pageId) }
+        }
+    }
+
+    public func showChannel(pageId: Int) {
+        guard let idx = hiddenChannels.firstIndex(where: { $0.pageId == pageId }) else { return }
+        let ch = hiddenChannels.remove(at: idx)
+        channels.append(ch)
+        saveChannelPreferences()
+    }
+
+    public func resetChannels() {
+        container.setChannelPreferences(order: [], hidden: [])
+        applyChannelPreferences()
+    }
+
+    private func saveChannelPreferences() {
+        let order = channels.map { $0.pageId } + hiddenChannels.map { $0.pageId }
+        let hidden = Set(hiddenChannels.map { $0.pageId })
+        container.setChannelPreferences(order: order, hidden: hidden)
+    }
+
+    public func selectChannel(pageId: Int, tabId: Int? = nil, force: Bool = false) async {
+        if !force && selectedChannelId == pageId && selectedTabId == tabId && !sections.isEmpty {
+            return
+        }
+        selectedChannelId = pageId
+        selectedTabId = tabId
+        homeLoading = true
+        homeError = nil
+        do {
+            let client = try container.client(container.activeAccount)
+            let exp = XmlyExperience(client: client)
+            var content = try await exp.home(pageId: pageId, tabId: tabId)
+            if tabId == nil, let firstTab = content.tabs.first {
+                selectedTabId = firstTab.tabId
+                if let subContent = try? await exp.home(pageId: pageId, tabId: firstTab.tabId) {
+                    content = HomeContent(sections: subContent.sections, tabs: content.tabs)
+                }
+            }
+            sections = content.sections
+            if tabId == nil {
+                tabs = content.tabs
+            }
+        } catch {
+            homeError = error.localizedDescription
+        }
+        homeLoading = false
+    }
+
+    public func selectCategory(_ categoryId: Int) {
+        selectedCategoryId = categoryId
+        selectedSubcategory = nil
+        Task { await loadCategoryAlbums(reset: true) }
+    }
+
+    public func selectSubcategory(_ name: String?) {
+        selectedSubcategory = name
+        Task { await loadCategoryAlbums(reset: true) }
+    }
+
+    public func selectCategorySort(_ sort: Int) {
+        categorySort = sort
+        Task { await loadCategoryAlbums(reset: true) }
+    }
+
+    public func loadMoreCategoryAlbums() {
+        guard !categoryLoading, categoryHasMore else { return }
+        Task { await loadCategoryAlbums(reset: false) }
+    }
+
+    private func loadCategoryAlbums(reset: Bool) async {
+        categorySeq += 1
+        let seq = categorySeq
+        categoryLoading = true
+        let page = reset ? 1 : (categoryPage + 1)
+        do {
+            let client = try container.client(container.activeAccount)
+            let exp = XmlyExperience(client: client)
+            let result = try await exp.categoryAlbums(
+                categoryId: selectedCategoryId,
+                subcategory: selectedSubcategory,
+                sort: categorySort,
+                page: page,
+                pageSize: 20
+            )
+            guard seq == categorySeq else { return }
+            if reset {
+                categoryAlbums = result.albums
+                categoryStats = result.stats
+            } else {
+                let existing = Set(categoryAlbums.map { $0.id })
+                categoryAlbums.append(contentsOf: result.albums.filter { !existing.contains($0.id) })
+                for (k, v) in result.stats { categoryStats[k] = v }
+            }
+            categoryPage = page
+            categoryHasMore = result.hasMore
+        } catch {
+            if reset { showToast(error.localizedDescription) }
+        }
+        if seq == categorySeq { categoryLoading = false }
+    }
+
+    public var novelSubcategories: [HomeSubcategory] {
+        let subs = allCategories.flatMap { $0.categories }.first(where: { $0.id == 3 })?.subcategories ?? []
+        let orderMap = Dictionary(uniqueKeysWithValues: Self.novelPreferredSubcategories.enumerated().map { ($1, $0) })
+        return subs.sorted { a, b in
+            let ia = orderMap[a.name] ?? Int.max
+            let ib = orderMap[b.name] ?? Int.max
+            if ia != ib { return ia < ib }
+            return a.id < b.id
+        }
+    }
+
+    public func selectNovelSubcategory(_ name: String?) {
+        novelSubcategory = name
+        if name == nil {
+            novelAlbums = []
+            novelHasMore = false
+        } else {
+            Task { await loadNovelAlbums(reset: true) }
+        }
+    }
+
+    public func selectNovelSort(_ sort: Int) {
+        novelSort = sort
+        if novelSubcategory != nil {
+            Task { await loadNovelAlbums(reset: true) }
+        }
+    }
+
+    public func loadMoreNovelAlbums() {
+        guard !novelLoading, novelHasMore, novelSubcategory != nil else { return }
+        Task { await loadNovelAlbums(reset: false) }
+    }
+
+    private func loadNovelAlbums(reset: Bool) async {
+        guard let sub = novelSubcategory else { return }
+        novelSeq += 1
+        let seq = novelSeq
+        novelLoading = true
+        let page = reset ? 1 : (novelPage + 1)
+        do {
+            let client = try container.client(container.activeAccount)
+            let exp = XmlyExperience(client: client)
+            let result = try await exp.categoryAlbums(categoryId: 3, subcategory: sub, sort: novelSort, page: page, pageSize: 20)
+            guard seq == novelSeq else { return }
+            if reset {
+                novelAlbums = result.albums
+                novelStats = result.stats
+            } else {
+                let existing = Set(novelAlbums.map { $0.id })
+                novelAlbums.append(contentsOf: result.albums.filter { !existing.contains($0.id) })
+                for (k, v) in result.stats { novelStats[k] = v }
+            }
+            novelPage = page
+            novelHasMore = result.hasMore
+        } catch {
+            if reset { showToast(error.localizedDescription) }
+        }
+        if seq == novelSeq { novelLoading = false }
+    }
+
+    // MARK: - Search
+
+    public func performSearch(kind: String? = nil) {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            clearSearch()
+            return
+        }
+        if let kind { searchKind = kind }
+        searchActive = true
+        Task { await runSearch(reset: true) }
+    }
+
+    public func searchMore() {
+        guard !searchLoading, searchHasMore, searchActive else { return }
+        Task { await runSearch(reset: false) }
+    }
+
+    public func clearSearch() {
+        searchQuery = ""
+        searchActive = false
+        searchAlbums = []
+        searchTracks = []
+        searchError = nil
+        searchHasMore = false
+    }
+
+    private func runSearch(reset: Bool) async {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        searchLoading = true
+        searchError = nil
+        let page = reset ? 1 : (searchPage + 1)
+        do {
+            let client = try container.client(container.activeAccount)
+            let res = try await client.search(query: q, kind: searchKind, page: page, pageSize: 20)
+            if reset {
+                searchAlbums = res.albums
+                searchTracks = res.tracks
+            } else {
+                if searchKind == "album" {
+                    let ids = Set(searchAlbums.map { $0.id })
+                    searchAlbums.append(contentsOf: res.albums.filter { !ids.contains($0.id) })
+                } else {
+                    let ids = Set(searchTracks.map { $0.id })
+                    searchTracks.append(contentsOf: res.tracks.filter { !ids.contains($0.id) })
+                }
+            }
+            searchPage = page
+            let count = (searchKind == "album") ? searchAlbums.count : searchTracks.count
+            searchHasMore = count < res.total && !(searchKind == "album" ? res.albums.isEmpty : res.tracks.isEmpty)
+        } catch {
+            searchError = error.localizedDescription
+        }
+        searchLoading = false
+    }
+
+    // MARK: - Native Navigation Routing
+
+    public func pushRoute(_ route: AppRoute) {
+        switch destination {
+        case .home:
+            if homePath.last != route { homePath.append(route) }
+        case .listening:
+            if listeningPath.last != route { listeningPath.append(route) }
+        case .settings:
+            if settingsPath.last != route { settingsPath.append(route) }
+        }
+    }
+
+    public func popToRoot(for tab: MainDestination) {
+        switch tab {
+        case .home: homePath.removeAll()
+        case .listening: listeningPath.removeAll()
+        case .settings: settingsPath.removeAll()
+        }
+    }
+
+    public func openAlbum(albumId: String, seed: Album? = nil) {
+        guard let cleanId = try? XmlyIdentifiers.identifier(albumId) else { return }
+        pushRoute(.album(id: cleanId, seed: seed))
+    }
+
+    public func openUser(uid: String) {
+        socialSheetKind = nil
+        pushRoute(.user(uid: uid))
+    }
+
+    public func openAuthor(uid: String?, name: String) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let uid, let cleanUid = try? XmlyIdentifiers.identifier(uid), !cleanUid.isEmpty {
+            openUser(uid: cleanUid)
+            return
+        }
+        guard !trimmedName.isEmpty else { return }
+        Task {
+            do {
+                let client = try container.client(container.activeAccount)
+                let res = try await client.search(query: trimmedName, kind: "album", page: 1, pageSize: 10)
+                if let exact = res.albums.first(where: { $0.artist == trimmedName && $0.artistUid != nil }),
+                   let resolvedUid = exact.artistUid {
+                    openUser(uid: resolvedUid)
+                    return
+                }
+                if let anyUid = res.albums.first(where: { $0.artistUid != nil })?.artistUid {
+                    openUser(uid: anyUid)
+                    return
+                }
+            } catch {}
+            // Fallback to searching albums by author name on Home
+            destination = .home
+            popToRoot(for: .home)
+            searchQuery = trimmedName
+            performSearch(kind: "album")
+        }
+    }
+
+    public func closeAlbum() {
+        switch destination {
+        case .home: if !homePath.isEmpty { homePath.removeLast() }
+        case .listening: if !listeningPath.isEmpty { listeningPath.removeLast() }
+        case .settings: if !settingsPath.isEmpty { settingsPath.removeLast() }
+        }
+    }
+
+    public func closeUser() {
+        closeAlbum()
+    }
+
+    private func loadAlbumInitial(albumId: String) async {
+        albumLoading = true
+        albumError = nil
+        do {
+            let client = try container.client(container.activeAccount)
+            let isLoggedIn = signedIn
+            async let page1Req = client.album(albumId: albumId, page: 1)
+            async let historyReq: [HistoryRecord] = {
+                guard isLoggedIn else { return [] }
+                return (try? await XmlyHistory(client: client).newest(limit: 100)) ?? []
+            }()
+
+            let page1 = try await page1Req
+            guard openAlbumId == albumId else { return }
+            albumInfo = page1.album
+            albumTracks = page1.tracks
+            albumTotal = max(page1.total, page1.tracks.count)
+            loadedAlbumPages = [1]
+            albumRangeStart = 1
+            albumRangeEnd = min(100, max(1, albumTotal))
+
+            let hist = await historyReq
+            if openAlbumId == albumId {
+                albumResume = hist.first(where: { $0.track.albumKey == albumId })
+                    ?? localPositions[albumId]?.first.map { HistoryRecord(track: $0.track, positionSeconds: $0.positionSeconds, updatedAt: $0.at) }
+            }
+        } catch {
+            if openAlbumId == albumId {
+                albumError = error.localizedDescription
+            }
+        }
+        if openAlbumId == albumId {
+            albumLoading = false
+        }
+    }
+
+    public var visibleAlbumTracks: [Track] {
+        guard !albumTracks.isEmpty else { return [] }
+        let s = max(0, albumRangeStart - 1)
+        let e = min(albumTracks.count - 1, max(s, albumRangeEnd - 1))
+        if s >= albumTracks.count { return [] }
+        return Array(albumTracks[s...e])
+    }
+
+    public func setAlbumRange(start: Int, end: Int) {
+        guard let albumId = openAlbumId, albumTotal > 0 else { return }
+        let clampedStart = max(1, min(start, albumTotal))
+        let clampedEnd = max(clampedStart, min(end, albumTotal))
+        albumRangeStart = clampedStart
+        albumRangeEnd = clampedEnd
+
+        let firstPage = (clampedStart - 1) / XmlyIdentifiers.albumPageSize + 1
+        let lastPage = (clampedEnd - 1) / XmlyIdentifiers.albumPageSize + 1
+        let missing = (firstPage...lastPage).filter { !loadedAlbumPages.contains($0) }
+        guard !missing.isEmpty else { return }
+
+        Task {
+            albumLoading = true
+            do {
+                let client = try container.client(container.activeAccount)
+                var merged = Dictionary(uniqueKeysWithValues: albumTracks.map { ($0.id, $0) })
+                for p in missing {
+                    let res = try await client.album(albumId: albumId, page: p)
+                    guard openAlbumId == albumId else { return }
+                    loadedAlbumPages.insert(p)
+                    for t in res.tracks { merged[t.id] = t }
+                }
+                albumTracks = merged.values.sorted { a, b in
+                    let pa = a.officialPosition ?? a.orderNo ?? Int.max
+                    let pb = b.officialPosition ?? b.orderNo ?? Int.max
+                    return pa < pb
+                }
+            } catch {
+                showToast(error.localizedDescription)
+            }
+            if openAlbumId == albumId { albumLoading = false }
+        }
+    }
+
+    // MARK: - Playback & Queue
+
+    public func playSingle(_ track: Track, resumePositionMs: Int64 = 0) {
+        queueAlbumId = ""
+        queueAlbumTotal = 1
+        queueNextPage = 2
+        playQueue([track], index: 0, resumePositionMs: resumePositionMs)
+    }
+
+    public func playInAlbum(_ track: Track, resumePositionMs: Int64 = 0) {
+        let aid = track.albumKey
+        guard !aid.isEmpty else {
+            playSingle(track, resumePositionMs: resumePositionMs)
+            return
+        }
+        if openAlbumId == aid, let idx = albumTracks.firstIndex(where: { $0.id == track.id }) {
+            playQueue(albumTracks, index: idx, resumePositionMs: resumePositionMs)
+            expandFullAlbumQueueIfNeeded(albumId: aid, total: albumTotal)
+            return
+        }
+        playbackResolving = true
+        Task {
+            do {
+                let client = try container.client(container.activeAccount)
+                let hint = track.orderNo ?? track.episode ?? XmlyIdentifiers.episodeHint(track.title)
+                if let page = try await client.albumPageWith(albumId: aid, trackId: track.id, hintOrdinal: hint),
+                   let idx = page.tracks.firstIndex(where: { $0.id == track.id }) {
+                    playQueue(page.tracks, index: idx, resumePositionMs: resumePositionMs)
+                    expandFullAlbumQueueIfNeeded(albumId: aid, total: page.total)
+                } else {
+                    playQueue([track], index: 0, resumePositionMs: resumePositionMs)
+                }
+            } catch {
+                playQueue([track], index: 0, resumePositionMs: resumePositionMs)
+            }
+            playbackResolving = false
+        }
+    }
+
+    public func playFromAlbumTracks(_ tracks: [Track], albumId: String, total: Int, startingAt track: Track, resumePositionMs: Int64 = 0) {
+        if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
+            playQueue(tracks, index: idx, resumePositionMs: resumePositionMs)
+            expandFullAlbumQueueIfNeeded(albumId: albumId, total: total)
+        } else {
+            playInAlbum(track, resumePositionMs: resumePositionMs)
+        }
+    }
+
+    public func playUpdates(startingAt track: Track) {
+        let list = updates.map { $0.track }
+        if let idx = list.firstIndex(where: { $0.id == track.id }) {
+            queueAlbumId = ""
+            queueAlbumTotal = list.count
+            queueNextPage = 2
+            playQueue(list, index: idx, resumePositionMs: 0)
+        } else {
+            playSingle(track)
+        }
+    }
+
+    public func playQueue(_ queue: [Track], index: Int, resumePositionMs: Int64 = 0) {
+        guard !queue.isEmpty else { return }
+        let safeIdx = max(0, min(index, queue.count - 1))
+        syncProgress(force: true)
+
+        queueAll = queue
+        queueIndex = safeIdx
+        syncQueueRangeForIndex(safeIdx)
+        let target = queue[safeIdx]
+        startTrack(target, resumePositionMs: resumePositionMs, resetRecovery: true)
+    }
+
+    public func selectQueueTrack(_ track: Track) {
+        guard let idx = queueAll.firstIndex(where: { $0.id == track.id }) else { return }
+        syncProgress(force: true)
+        queueIndex = idx
+        syncQueueRangeForIndex(idx)
+        startTrack(track, resumePositionMs: 0, resetRecovery: true)
+    }
+
+    public func setQueueRange(start: Int, end: Int) {
+        guard !queueAll.isEmpty else { return }
+        let clampedStart = max(1, min(start, queueAll.count))
+        let clampedEnd = max(clampedStart, min(end, queueAll.count))
+        queueRangeStart = clampedStart
+        queueRangeEnd = clampedEnd
+    }
+
+    /// Re-anchors the queue sheet to start from the currently playing episode forward (100 episodes),
+    /// and pre-fetches the next album page if fewer than 100 upcoming episodes are loaded locally.
+    public func prepareQueueForPresentation() {
+        guard !queueAll.isEmpty else { return }
+        syncQueueRangeForIndex(queueIndex)
+        let remainingVisible = queueRangeEnd - queueRangeStart + 1
+        if remainingVisible < 100 && hasMoreAlbumQueuePages {
+            loadMoreQueueItems(step: 100 - remainingVisible)
+        }
+    }
+
+    /// Expands the visible queue by `step` (default 50) episodes downward,
+    /// fetching additional album pages automatically when reaching the end of loaded tracks.
+    public func loadMoreQueueItems(step: Int = 50) {
+        guard !queueAll.isEmpty else { return }
+        let desiredEnd = queueRangeEnd + max(1, step)
+        if desiredEnd <= queueAll.count {
+            queueRangeEnd = desiredEnd
+            return
+        }
+        // Reveal whatever is already in memory first
+        if queueRangeEnd < queueAll.count {
+            queueRangeEnd = queueAll.count
+        }
+        guard hasMoreAlbumQueuePages, !queueLoadingMore else { return }
+        let albumId = queueAlbumId
+        let targetPage = queueNextPage
+        queueLoadingMore = true
+        Task {
+            defer { self.queueLoadingMore = false }
+            guard let client = try? container.client(container.activeAccount),
+                  let res = try? await client.album(albumId: albumId, page: targetPage) else { return }
+            guard playingTrack?.albumKey == albumId else { return }
+            let existingIds = Set(queueAll.map { $0.id })
+            let appended = res.tracks.filter { !existingIds.contains($0.id) }
+            if !appended.isEmpty {
+                queueAll.append(contentsOf: appended)
+                queueRangeEnd = min(queueAll.count, desiredEnd)
+            }
+            if res.total > queueAlbumTotal {
+                queueAlbumTotal = res.total
+            }
+            queueNextPage = targetPage + 1
+        }
+    }
+
+    private func syncQueueRangeForIndex(_ idx: Int) {
+        guard !queueAll.isEmpty else {
+            queueRangeStart = 1
+            queueRangeEnd = 100
+            return
+        }
+        let safeIdx = max(0, min(idx, queueAll.count - 1))
+        let start = safeIdx + 1
+        queueRangeStart = start
+        queueRangeEnd = min(queueAll.count, start + 99)
+    }
+
+    private func expandFullAlbumQueueIfNeeded(albumId: String, total: Int) {
+        queueExpandTask?.cancel()
+        queueAlbumId = albumId
+        queueAlbumTotal = max(total, queueAll.count)
+        let currentEndPos = queueAll.last?.officialPosition ?? queueAll.count
+        queueNextPage = (currentEndPos / XmlyIdentifiers.albumPageSize) + 1
+        // Lazily prefetch next page when fewer than 20 tracks remain after current index
+        maybeFetchNextQueuePage()
+    }
+
+    private func maybeFetchNextQueuePage() {
+        guard !queueAlbumId.isEmpty, queueAlbumTotal > 0, !queueLoadingMore else { return }
+        let remaining = queueAll.count - 1 - queueIndex
+        guard remaining <= 20 else { return }
+        let totalPages = queueTotalPages
+        guard queueNextPage <= totalPages else { return }
+        let targetPage = queueNextPage
+        let albumId = queueAlbumId
+        queueExpandTask?.cancel()
+        queueExpandTask = Task {
+            guard let client = try? container.client(container.activeAccount),
+                  let res = try? await client.album(albumId: albumId, page: targetPage) else { return }
+            guard !Task.isCancelled, playingTrack?.albumKey == albumId else { return }
+            let existingIds = Set(queueAll.map { $0.id })
+            let appended = res.tracks.filter { !existingIds.contains($0.id) }
+            if !appended.isEmpty {
+                queueAll.append(contentsOf: appended)
+                // Expand visible end if the current 100-item window was clipped by previous page boundary
+                let minWindowEnd = min(queueAll.count, queueRangeStart + 99)
+                if queueRangeEnd < minWindowEnd {
+                    queueRangeEnd = minWindowEnd
+                }
+            }
+            queueNextPage = targetPage + 1
+        }
+    }
+
+    private func startTrack(_ track: Track, resumePositionMs: Int64, resetRecovery: Bool) {
+        playSeq += 1
+        let seq = playSeq
+        if resetRecovery { recoveryCount = 0 }
+        outroSkippedTrackId = nil
+        playingTrack = track
+        playbackResolving = true
+        progress.durationMs = Int64(max(0, track.duration) * 1000)
+        progress.positionMs = max(0, resumePositionMs)
+        trackStartedAtMs = ServerClock.shared.now()
+        maybeFetchNextQueuePage()
+
+        Task {
+            // Fetch official skip segment if album changed
+            if !track.albumKey.isEmpty && officialSkipSegment?.albumId != track.albumKey {
+                if let client = try? container.client(container.activeAccount) {
+                    officialSkipSegment = try? await client.skipSegment(albumId: track.albumKey)
+                }
+            }
+
+            // Only prefetch danmaku when app is in foreground and danmaku is enabled
+            if !isInBackground && danmakuEnabled {
+                prefetchDanmaku(trackNumber: track.number)
+            }
+
+            do {
+                let localUrl = container.downloads.localFile(trackId: track.id)
+                let finalUrl: URL
+                var resolvedTrack = track
+                var qualityLabel = "本地文件"
+
+                if let localUrl {
+                    finalUrl = localUrl
+                } else {
+                    let resolved = try await resolveWithRetry(trackNumber: track.number, quality: qualitySetting)
+                    guard seq == playSeq else { return }
+                    guard let url = URL(string: resolved.url) else {
+                        throw XmlyError("invalid_media", "音频地址无效")
+                    }
+                    finalUrl = url
+                    resolvedTrack = resolved.track
+                    qualityLabel = resolved.actualQuality
+                }
+
+                guard seq == playSeq else { return }
+                let durMs = Int64(max(resolvedTrack.duration, track.duration) * 1000)
+                var startMs = max(0, resumePositionMs)
+                if startMs == 0 && skipTrimEnabled {
+                    let introMs = effectiveIntroMs()
+                    if introMs > 0 {
+                        startMs = durMs > 0 ? min(introMs, max(0, durMs - 2_000)) : introMs
+                    }
+                }
+
+                playingTrack = resolvedTrack
+                playingQuality = qualityLabel
+                progress.durationMs = durMs
+                playbackResolving = false
+                let subtitle = [resolvedTrack.album, resolvedTrack.artist].filter { !$0.isEmpty }.joined(separator: " · ")
+
+                player.start(
+                    url: finalUrl,
+                    title: resolvedTrack.title,
+                    artist: subtitle,
+                    album: resolvedTrack.album,
+                    artworkUrl: resolvedTrack.coverUrl,
+                    mediaId: resolvedTrack.id,
+                    durationMs: durMs,
+                    startPositionMs: startMs
+                )
+                saveCurrentSession()
+            } catch {
+                guard seq == playSeq else { return }
+                playbackResolving = false
+                player.endBackgroundTransition()
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    private func resolveWithRetry(trackNumber: String, quality: String) async throws -> ResolvedAudio {
+        let delays: [UInt64] = [0, 1_000_000_000, 2_500_000_000]
+        var lastError: Error?
+        for wait in delays {
+            if wait > 0 { try? await Task.sleep(nanoseconds: wait) }
+            do {
+                let client = try container.client(container.activeAccount)
+                return try await client.resolve(number: trackNumber, quality: quality)
+            } catch let err as XmlyError {
+                lastError = err
+                if err.definitive { throw err }
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? XmlyError("network", "音频解析失败")
+    }
+
+    private func handlePlaybackFailure(message: String, atMs: Int64) {
+        guard let track = playingTrack else { return }
+        if recoveryCount < 3 {
+            recoveryCount += 1
+            showToast("网络波动，正在自动重连（\(recoveryCount)/3）…")
+            Task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard playingTrack?.id == track.id else { return }
+                startTrack(track, resumePositionMs: atMs, resetRecovery: false)
+            }
+        } else {
+            showToast(message)
+        }
+    }
+
+    private func handleTrackEnded(mediaId: String?) {
+        guard let track = playingTrack else { return }
+        if let mediaId, mediaId != track.id { return }
+        syncProgress(force: true)
+        if sleepAtTrackEnd {
+            sleepAtTrackEnd = false
+            player.endBackgroundTransition()
+            showToast("本集已播完，已暂停播放")
+            return
+        }
+        if queueIndex + 1 < queueAll.count {
+            nextTrack()
+        } else {
+            player.endBackgroundTransition()
+        }
+    }
+
+    public func togglePlayback() {
+        if player.hasMedia() {
+            player.toggle()
+        } else if let track = playingTrack {
+            startTrack(track, resumePositionMs: progress.positionMs, resetRecovery: true)
+        }
+    }
+
+    public func stopPlayback() {
+        syncProgress(force: true)
+        queueExpandTask?.cancel()
+        player.stop()
+        playingTrack = nil
+        queueAll = []
+        queueIndex = 0
+        queueAlbumId = ""
+        queueAlbumTotal = 0
+        queueNextPage = 2
+        queueLoadingMore = false
+        progress.positionMs = 0
+        progress.durationMs = 0
+        progress.isPlaying = false
+        playerOpen = false
+        container.savePlaySession(nil)
+    }
+
+    public func nextTrack() {
+        guard !queueAll.isEmpty else { return }
+        let next = queueIndex + 1
+        guard next < queueAll.count else {
+            showToast("已经是待播列表最后一集")
+            player.endBackgroundTransition()
+            return
+        }
+        syncProgress(force: true)
+        queueIndex = next
+        syncQueueRangeForIndex(next)
+        startTrack(queueAll[next], resumePositionMs: 0, resetRecovery: true)
+    }
+
+    public func previousTrack() {
+        guard !queueAll.isEmpty else { return }
+        if queueIndex <= 0 {
+            player.seekTo(positionMs: 0)
+            player.resume()
+            return
+        }
+        syncProgress(force: true)
+        let prev = queueIndex - 1
+        queueIndex = prev
+        syncQueueRangeForIndex(prev)
+        startTrack(queueAll[prev], resumePositionMs: 0, resetRecovery: true)
+    }
+
+    public func seekTo(positionMs: Int64) {
+        player.seekTo(positionMs: positionMs)
+    }
+
+    public func skipBy(deltaMs: Int64) {
+        player.skipBy(deltaMs: deltaMs)
+    }
+
+    public func setSpeed(_ speed: Float) {
+        let stepped = (speed / 0.05).rounded() * 0.05
+        let clamped = max(0.5, min(3.0, stepped))
+        playSpeed = clamped
+        player.setSpeed(clamped)
+        container.setPlaySpeed(clamped)
+    }
+
+    public func setVolume(_ volume: Float) {
+        let clamped = max(0, min(1, volume))
+        playVolume = clamped
+        player.setVolume(clamped)
+        container.setPlayVolume(clamped)
+    }
+
+    public func setQuality(_ quality: String) {
+        qualitySetting = quality
+        container.setPlaybackQuality(quality)
+        showToast("已切换音质：\(Formatters.quality(quality))")
+    }
+
+    public func setEffect(preset: EffectPreset, strength: Int? = nil) {
+        effectPreset = preset
+        if let strength { effectStrength = max(0, min(100, strength)) }
+        container.setEffect(preset: preset.rawValue, strength: effectStrength)
+    }
+
+    public func setSkipTrim(enabled: Bool, intro: Int? = nil, outro: Int? = nil, mode: String? = nil) {
+        skipTrimEnabled = enabled
+        if let intro { introSkipSeconds = max(0, min(AppContainer.maxSkipSeconds, intro)) }
+        if let outro { outroSkipSeconds = max(0, min(AppContainer.maxSkipSeconds, outro)) }
+        if let mode { skipTrimMode = (mode == "manual") ? "manual" : "smart" }
+        container.setSkipTrim(enabled: skipTrimEnabled, intro: introSkipSeconds, outro: outroSkipSeconds, mode: skipTrimMode)
+    }
+
+    private func effectiveIntroMs() -> Int64 {
+        if skipTrimMode == "smart", let seg = officialSkipSegment, seg.effectiveHeadMs > 0 {
+            return Int64(seg.effectiveHeadMs)
+        }
+        return Int64(introSkipSeconds) * 1000
+    }
+
+    private func effectiveOutroMs() -> Int64 {
+        if skipTrimMode == "smart", let seg = officialSkipSegment, seg.effectiveTailMs > 0 {
+            return Int64(seg.effectiveTailMs)
+        }
+        return Int64(outroSkipSeconds) * 1000
+    }
+
+    public func setSleepTimer(minutes: Int) {
+        guard minutes > 0 else { cancelSleepTimer(); return }
+        sleepAtTrackEnd = false
+        sleepDeadline = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        progress.sleepRemainingSeconds = minutes * 60
+        showToast("将在 \(minutes) 分钟后暂停播放")
+    }
+
+    public func setSleepAtTrackEnd() {
+        sleepDeadline = nil
+        progress.sleepRemainingSeconds = 0
+        sleepAtTrackEnd = true
+        showToast("本集播完后自动暂停")
+    }
+
+    public func cancelSleepTimer() {
+        sleepDeadline = nil
+        sleepAtTrackEnd = false
+        progress.sleepRemainingSeconds = 0
+        showToast("已关闭定时关闭")
+    }
+
+    public func setDanmakuEnabled(_ enabled: Bool) {
+        danmakuEnabled = enabled
+        container.setDanmakuEnabled(enabled)
+    }
+
+    private func saveCurrentSession() {
+        guard let track = playingTrack else { return }
+        container.savePlaySession(PlaySession(
+            track: track,
+            queue: queueAll.isEmpty ? [track] : queueAll,
+            index: queueIndex,
+            positionMs: progress.positionMs,
+            quality: playingQuality
+        ))
+    }
+
+    private func syncProgress(force: Bool) {
+        guard let track = playingTrack else { return }
+        let sec = Double(progress.positionMs) / 1000.0
+        guard sec >= 1 || force else { return }
+        lastSyncAt = Date()
+
+        _ = container.rememberPosition(track: track, positionSeconds: sec)
+        refreshLocalPositions()
+
+        guard signedIn, !track.albumKey.isEmpty else { return }
+        let startMs = trackStartedAtMs > 0 ? trackStartedAtMs : ServerClock.shared.now()
+        let endMs = max(startMs, ServerClock.shared.now())
+        Task.detached(priority: .utility) { [container] in
+            guard let client = try? container.client(container.activeAccount) else { return }
+            try? await XmlyHistory(client: client).sync(
+                track: track,
+                positionSeconds: sec,
+                startedAtMs: startMs,
+                endedAtMs: endMs
+            )
+        }
+    }
+
+    // MARK: - Comments & Danmaku
+
+    private static func buildDanmakuEntries(from comments: [Comment]) -> [DanmakuEntry] {
+        var seen: Set<String> = []
+        var out: [DanmakuEntry] = []
+        for c in comments {
+            let collapsed = c.content
+                .split(whereSeparator: { $0.isWhitespace })
+                .joined(separator: " ")
+            guard !collapsed.isEmpty else { continue }
+            let trimmed = collapsed.count > 34 ? String(collapsed.prefix(34)) + "…" : collapsed
+            if seen.insert(trimmed).inserted {
+                out.append(DanmakuEntry(id: c.id, text: trimmed, highlighted: c.likes >= 20))
+            }
+            if out.count >= 20 { break }
+        }
+        return out
+    }
+
+    private func prefetchDanmaku(trackNumber: String) {
+        guard !isInBackground else { return }
+        if let cached = danmakuCache[trackNumber] {
+            danmakuEntries = cached
+            return
+        }
+        danmakuEntries = []
+        Task {
+            guard let client = try? container.client(container.activeAccount),
+                  let page = try? await client.trackComments(number: trackNumber, page: 1, pageSize: 20) else { return }
+            let entries = Self.buildDanmakuEntries(from: page.comments)
+            danmakuCache[trackNumber] = entries
+            if danmakuCache.count > 3, let firstKey = danmakuCache.keys.first {
+                danmakuCache.removeValue(forKey: firstKey)
+            }
+            if playingTrack?.number == trackNumber && !isInBackground {
+                danmakuEntries = entries
+            }
+        }
+    }
+
+    public func openComments() {
+        guard let track = playingTrack else { return }
+        commentsOpen = true
+        if commentsTrackNumber != track.number || comments.isEmpty {
+            commentsTrackNumber = track.number
+            comments = []
+            commentsPage = 1
+            commentsTotal = 0
+            commentsHasMore = false
+            commentsError = nil
+            Task { await loadComments(reset: true) }
+        }
+    }
+
+    public func loadMoreComments() {
+        guard !commentsLoading, commentsHasMore else { return }
+        Task { await loadComments(reset: false) }
+    }
+
+    public func retryComments() {
+        Task { await loadComments(reset: comments.isEmpty) }
+    }
+
+    private func loadComments(reset: Bool) async {
+        guard !commentsTrackNumber.isEmpty else { return }
+        commentsLoading = true
+        commentsError = nil
+        let page = reset ? 1 : (commentsPage + 1)
+        do {
+            let client = try container.client(container.activeAccount)
+            let res = try await client.trackComments(number: commentsTrackNumber, page: page, pageSize: 20)
+            if reset {
+                comments = res.comments
+                let entries = Self.buildDanmakuEntries(from: res.comments)
+                danmakuCache[commentsTrackNumber] = entries
+                if playingTrack?.number == commentsTrackNumber {
+                    danmakuEntries = entries
+                }
+            } else {
+                let ids = Set(comments.map { $0.id })
+                comments.append(contentsOf: res.comments.filter { !ids.contains($0.id) })
+            }
+            commentsPage = res.page
+            commentsTotal = res.total
+            commentsHasMore = res.hasMore
+        } catch {
+            commentsError = error.localizedDescription
+        }
+        commentsLoading = false
+    }
+
+    // MARK: - Listening Library & Bookmarks
+
+    public func setListeningTabOrder(_ order: [ListeningTabKey]) {
+        listeningTabOrder = order
+        container.setListeningTabOrder(order.map { $0.rawValue })
+    }
+
+    public func refreshListening() async {
+        refreshBookmarks()
+        refreshLocalPositions()
+        guard signedIn else { return }
+        listeningLoading = true
+        do {
+            let client = try container.client(container.activeAccount)
+            let exp = XmlyExperience(client: client)
+            let histClient = XmlyHistory(client: client)
+
+            async let subReq = try? exp.subscriptions(page: 1, pageSize: 30)
+            async let updReq = try? exp.updates(before: nil, pageSize: 30)
+            async let favReq = try? exp.favorites(page: 1, pageSize: 30)
+            async let hisReq = try? histClient.records()
+
+            if let sub = await subReq {
+                subscriptions = sub.items
+                subscriptionsHasMore = sub.hasMore
+                subscriptionsPage = 1
+                Task { await fillSubscriptionTotals(for: sub.items) }
+            }
+            if let upd = await updReq {
+                updates = upd.items
+                updatesHasMore = upd.hasMore
+                updatesNextTimeline = upd.nextTimeline
+            }
+            if let fav = await favReq {
+                favorites = fav.items
+                favoritesHasMore = fav.hasMore
+                favoritesPage = 1
+            }
+            if let his = await hisReq {
+                history = his
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+        listeningLoading = false
+    }
+
+    private func fillSubscriptionTotals(for items: [SubscriptionItem]) async {
+        guard let client = try? container.client(container.activeAccount) else { return }
+        let targets = Array(items.filter { $0.album.total <= 0 && subscriptionTotals[$0.album.id] == nil }.prefix(24))
+        guard !targets.isEmpty else { return }
+        let fetched: [String: Int] = await withTaskGroup(of: (String, Int).self) { group in
+            for item in targets {
+                group.addTask {
+                    let c = await client.albumTrackCount(albumId: item.album.id)
+                    return (item.album.id, c)
+                }
+            }
+            var map: [String: Int] = [:]
+            for await (id, count) in group where count > 0 {
+                map[id] = count
+            }
+            return map
+        }
+        if !fetched.isEmpty {
+            var next = subscriptionTotals
+            for (k, v) in fetched { next[k] = v }
+            subscriptionTotals = next
+        }
+    }
+
+    public func refreshHistory() async {
+        refreshLocalPositions()
+        guard signedIn, let client = try? container.client(container.activeAccount) else { return }
+        if let his = try? await XmlyHistory(client: client).records() {
+            history = his
+        }
+    }
+
+    public func loadMoreSubscriptions() {
+        guard signedIn, subscriptionsHasMore else { return }
+        Task {
+            guard let client = try? container.client(container.activeAccount) else { return }
+            let next = subscriptionsPage + 1
+            if let res = try? await XmlyExperience(client: client).subscriptions(page: next, pageSize: 30) {
+                let ids = Set(subscriptions.map { $0.album.id })
+                subscriptions.append(contentsOf: res.items.filter { !ids.contains($0.album.id) })
+                subscriptionsHasMore = res.hasMore
+                subscriptionsPage = next
+            }
+        }
+    }
+
+    public func loadMoreUpdates() {
+        guard signedIn, updatesHasMore, let cursor = updatesNextTimeline else { return }
+        Task {
+            guard let client = try? container.client(container.activeAccount) else { return }
+            if let res = try? await XmlyExperience(client: client).updates(before: cursor, pageSize: 30) {
+                let ids = Set(updates.map { $0.id })
+                updates.append(contentsOf: res.items.filter { !ids.contains($0.id) })
+                updatesHasMore = res.hasMore
+                updatesNextTimeline = res.nextTimeline
+            }
+        }
+    }
+
+    public func loadMoreFavorites() {
+        guard signedIn, favoritesHasMore else { return }
+        Task {
+            guard let client = try? container.client(container.activeAccount) else { return }
+            let next = favoritesPage + 1
+            if let res = try? await XmlyExperience(client: client).favorites(page: next, pageSize: 30) {
+                let ids = Set(favorites.map { $0.id })
+                favorites.append(contentsOf: res.items.filter { !ids.contains($0.id) })
+                favoritesHasMore = res.hasMore
+                favoritesPage = next
+            }
+        }
+    }
+
+    public func setSubscribed(albumId: String, subscribed: Bool) {
+        guard signedIn else { showToast("请先登录"); return }
+        Task {
+            do {
+                let client = try container.client(container.activeAccount)
+                try await XmlyExperience(client: client).setSubscribed(albumId: albumId, subscribed: subscribed)
+                if !subscribed {
+                    subscriptions.removeAll { $0.album.id == albumId }
+                }
+                showToast(subscribed ? "已订阅专辑" : "已取消订阅")
+                if let sub = try? await XmlyExperience(client: client).subscriptions(page: 1, pageSize: 30) {
+                    subscriptions = sub.items
+                    subscriptionsHasMore = sub.hasMore
+                    subscriptionsPage = 1
+                }
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    public func toggleFavorite(_ track: Track) {
+        let target = !favoriteTrackIds.contains(track.id)
+        setFavorite(track, favorite: target)
+    }
+
+    public func setFavorite(_ track: Track, favorite: Bool) {
+        guard signedIn else { showToast("请先登录"); return }
+        Task {
+            do {
+                let client = try container.client(container.activeAccount)
+                try await XmlyExperience(client: client).setFavorite(track: track, favorite: favorite)
+                if favorite {
+                    if !favorites.contains(where: { $0.id == track.id }) {
+                        favorites.insert(track, at: 0)
+                    }
+                } else {
+                    favorites.removeAll { $0.id == track.id }
+                }
+                showToast(favorite ? "已收藏声音" : "已取消收藏")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    public func deleteHistoryRecords(_ records: [HistoryRecord]) {
+        guard signedIn, !records.isEmpty else { return }
+        Task {
+            guard let client = try? container.client(container.activeAccount) else { return }
+            let histApi = XmlyHistory(client: client)
+            var deletedIds: Set<String> = []
+            for rec in records {
+                if (try? await histApi.delete(record: rec)) != nil {
+                    deletedIds.insert(rec.id)
+                }
+            }
+            history.removeAll { deletedIds.contains($0.id) }
+            showToast("已删除 \(deletedIds.count) 条历史记录")
+        }
+    }
+
+    public func refreshBookmarks() {
+        bookmarks = container.bookmarks()
+    }
+
+    public func saveCurrentBookmark() {
+        guard let track = playingTrack else { return }
+        if !signedIn {
+            showToast("登录后可保存书签")
+            return
+        }
+        let pos = progress.positionMs
+        bookmarks = container.addBookmark(track: track, positionMs: pos)
+        showToast("已保存书签：\(Formatters.durationMs(pos))")
+    }
+
+    public func removeBookmark(trackId: String) {
+        bookmarks = container.removeBookmark(trackId: trackId)
+    }
+
+    private func refreshLocalPositions() {
+        var map: [String: [PlayPosition]] = [:]
+        for p in container.positions() {
+            map[p.albumKey, default: []].append(p)
+        }
+        localPositions = map
+    }
+
+    // MARK: - Accounts, Login, Quota & Social
+
+    public func refreshAccounts() {
+        accounts = container.accounts()
+        signedIn = container.activeAccount != nil && !accounts.isEmpty
+    }
+
+    public func signInWithCookie(_ raw: String) async throws {
+        _ = try await container.signIn(rawInput: raw)
+        refreshAccounts()
+        showToast("登录成功")
+        await refreshListening()
+        await loadHome()
+    }
+
+    public func sendSms(mobile: String, geetest: [String: String]) async throws -> String {
+        try await loginService.sendSms(mobile: mobile, geetest: geetest)
+    }
+
+    public func verifySms(challengeId: String, code: String, makePrimary: Bool) async throws {
+        let result = try await loginService.verifySms(challengeId: challengeId, code: code)
+        _ = try await container.signIn(result: result, makePrimary: makePrimary)
+        refreshAccounts()
+        showToast("短信登录成功")
+        await refreshListening()
+        await loadHome()
+        await syncProfiles(manual: false)
+    }
+
+    public func cancelSmsLogin() {
+        Task { await loginService.clear() }
+    }
+
+    public func copyCookie(identity: String) {
+        do {
+            let cookie = try container.exportCookie(identity: identity)
+            UIPasteboard.general.string = cookie
+            showToast("Cookie 已复制到剪贴板")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func switchAccount(identity: String) {
+        do {
+            try container.switchAccount(identity: identity)
+            updates = []
+            subscriptions = []
+            history = []
+            favorites = []
+            refreshAccounts()
+            refreshBookmarks()
+            refreshLocalPositions()
+            showToast("已切换账号")
+            Task {
+                await refreshListening()
+                await loadHome()
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func setPrimaryAccount(identity: String) {
+        do {
+            try container.setPrimaryAccount(identity: identity)
+            refreshAccounts()
+            showToast("已设为主账号")
+            Task { await refreshListening() }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func renameAccount(identity: String, nickname: String) {
+        container.renameAccount(identity: identity, nickname: nickname)
+        refreshAccounts()
+    }
+
+    public func removeAccount(identity: String) {
+        container.removeAccount(identity: identity)
+        refreshAccounts()
+        if !signedIn {
+            updates = []
+            subscriptions = []
+            history = []
+            favorites = []
+            bookmarks = []
+        }
+        showToast("已移除账号")
+    }
+
+    public func signOutCurrent() {
+        container.signOut(identity: container.activeAccount)
+        refreshAccounts()
+        updates = []
+        subscriptions = []
+        history = []
+        favorites = []
+        bookmarks = []
+        showToast("已退出当前账号")
+    }
+
+    public func syncProfiles(manual: Bool) async {
+        var ok = 0
+        for acc in accounts {
+            if (try? await container.refreshProfile(identity: acc.identity)) != nil {
+                ok += 1
+            }
+        }
+        refreshAccounts()
+        if manual {
+            showToast(ok > 0 ? "已同步 \(ok) 个账号资料" : "资料同步未返回更新")
+        }
+    }
+
+    public func queryQuota(identity: String) {
+        quotaBusy = true
+        Task {
+            do {
+                let q = try await container.refreshQuota(identity: identity)
+                refreshAccounts()
+                showToast("本机剩余听时：\(Formatters.listeningTime(q.remainingSeconds))")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+            quotaBusy = false
+        }
+    }
+
+    public func claimOnce(identity: String) {
+        quotaBusy = true
+        Task {
+            do {
+                let q = try await container.claimOnce(identity: identity)
+                refreshAccounts()
+                showToast("领取成功，当前听时：\(Formatters.listeningTime(q.remainingSeconds))")
+            } catch {
+                refreshAccounts()
+                showToast(error.localizedDescription)
+            }
+            quotaBusy = false
+        }
+    }
+
+    public func resumeRewards(identity: String) {
+        container.resumeRewards(identity: identity)
+        refreshAccounts()
+        showToast("已恢复自动领听时")
+    }
+
+    public func setAutoClaim(_ enabled: Bool) {
+        autoClaim = enabled
+        container.setAutoClaim(enabled)
+    }
+
+    public func loadRewardDiagnostics(identity: String) async {
+        quotaBusy = true
+        do {
+            let client = try container.client(identity)
+            let rewards = XmlyRewards(client: client)
+            async let tiersReq = try? rewards.tiers()
+            async let quotaDiagReq = try? client.quotaDiagnostics()
+            async let taskDiagReq = try? rewards.taskDiagnostics()
+            rewardTiers = (await tiersReq) ?? []
+            let qd = (await quotaDiagReq) ?? ""
+            let td = (await taskDiagReq) ?? ""
+            rewardDiagnostics = [qd, td].filter { !$0.isEmpty }.joined(separator: "\n\n---\n\n")
+        } catch {
+            rewardDiagnostics = error.localizedDescription
+        }
+        quotaBusy = false
+    }
+
+    public func openSocial(kind: String) {
+        socialSheetKind = kind
+        socialUsers = []
+        if kind == "following" || kind == "fans" {
+            guard let uid = currentAccount?.uid, !uid.isEmpty else { return }
+            socialLoading = true
+            Task {
+                if let client = try? container.client(container.activeAccount) {
+                    let exp = XmlyExperience(client: client)
+                    socialUsers = (kind == "following")
+                        ? ((try? await exp.following(uid: uid)) ?? [])
+                        : ((try? await exp.fans(uid: uid)) ?? [])
+                }
+                socialLoading = false
+            }
+        }
+    }
+
+    // MARK: - Appearance & Downloads
+
+    public func setThemeMode(_ mode: String) {
+        themeMode = mode
+        container.setThemeMode(mode)
+    }
+
+    public func setOledBlack(_ enabled: Bool) {
+        oledBlack = enabled
+        container.setOledBlack(enabled)
+    }
+
+    public func setSeedColor(_ argb: UInt32) {
+        seedColor = argb
+        container.setSeedColor(argb)
+    }
+
+    public func downloadTracks(_ tracks: [Track], quality: String? = nil) {
+        container.downloads.enqueue(tracks, quality: quality)
+        showToast("已加入下载队列（\(tracks.count) 集）")
+    }
+
+    public func hasLocalDownload(_ trackId: String) -> Bool {
+        downloads.contains { $0.id == trackId && $0.state == .done }
+    }
+
+    public func downloadTask(for trackId: String) -> DownloadTaskItem? {
+        downloads.first { $0.id == trackId }
+    }
+}

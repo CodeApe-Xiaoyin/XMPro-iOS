@@ -1,0 +1,84 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Run XMProCore unit tests
+        run: swift test --filter XMProCoreTests.XMProCoreTests
+
+      - name: Regenerate Xcode project
+        run: python3 scripts/gen_xcodeproj.py
+
+      - name: Build arm64 Release (unsigned)
+        run: |
+          xcodebuild \
+            -project XMPro.xcodeproj \
+            -scheme XMPro \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedDevice \
+            build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          APP_SRC="build/DerivedDevice/Build/Products/Release-iphoneos/XMPro.app"
+          VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_SRC/Info.plist")
+          BLD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_SRC/Info.plist")
+          IPA_NAME="XMPro-${VER}-b${BLD}-ios-unsigned.ipa"
+
+          rm -rf build/stage "$IPA_NAME"
+          mkdir -p build/stage/Payload
+          ditto "$APP_SRC" build/stage/Payload/XMPro.app
+          rm -rf build/stage/Payload/XMPro.app/_CodeSignature build/stage/Payload/XMPro.app/embedded.mobileprovision
+          find build/stage -name ".DS_Store" -delete
+
+          (cd build/stage && zip -qry "$GITHUB_WORKSPACE/$IPA_NAME" Payload)
+          shasum -a 256 "$IPA_NAME" | tee "${IPA_NAME}.sha256"
+
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "build=$BLD" >> "$GITHUB_OUTPUT"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XMPro-ios-unsigned-ipa
+          path: |
+            ${{ steps.package.outputs.ipa_name }}
+            ${{ steps.package.outputs.ipa_name }}.sha256
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ${{ steps.package.outputs.ipa_name }}
+            ${{ steps.package.outputs.ipa_name }}.sha256
