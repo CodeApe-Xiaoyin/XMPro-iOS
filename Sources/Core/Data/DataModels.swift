@@ -50,13 +50,15 @@ public struct PlaySession: Equatable {
     public let index: Int
     public let positionMs: Int64
     public let quality: String
+    public let isAlbumQueue: Bool
 
-    public init(track: Track, queue: [Track], index: Int, positionMs: Int64, quality: String) {
+    public init(track: Track, queue: [Track], index: Int, positionMs: Int64, quality: String, isAlbumQueue: Bool? = nil) {
         self.track = track
         self.queue = queue
         self.index = max(0, index)
         self.positionMs = max(0, positionMs)
         self.quality = quality
+        self.isAlbumQueue = isAlbumQueue ?? (queue.count > 1 && !track.albumKey.isEmpty && queue.allSatisfy { $0.albumKey == track.albumKey })
     }
 
     public func toDictionary() -> [String: Any] {
@@ -66,6 +68,7 @@ public struct PlaySession: Equatable {
             "index": index,
             "position_ms": positionMs,
             "quality": quality,
+            "is_album_queue": isAlbumQueue,
             "queue": windowed.map { Self.trackToDict($0) },
         ]
     }
@@ -86,7 +89,8 @@ public struct PlaySession: Equatable {
             queue: queue,
             index: resolvedIdx,
             positionMs: max(0, (value["position_ms"] as? NSNumber)?.int64Value ?? 0),
-            quality: ((value["quality"] as? String).flatMap { $0.isEmpty ? nil : $0 }) ?? "auto"
+            quality: ((value["quality"] as? String).flatMap { $0.isEmpty ? nil : $0 }) ?? "auto",
+            isAlbumQueue: value["is_album_queue"] as? Bool
         )
     }
 
@@ -108,6 +112,7 @@ public struct PlaySession: Equatable {
             "duration": track.duration,
         ]
         d["order_no"] = track.orderNo ?? NSNull()
+        if let position = track.officialPosition { d["official_position"] = position }
         d["episode"] = track.episode ?? NSNull()
         d["is_paid"] = track.isPaid ?? NSNull()
         d["is_authorized"] = track.isAuthorized ?? NSNull()
@@ -126,6 +131,7 @@ public struct PlaySession: Equatable {
             duration: (value["duration"] as? NSNumber)?.doubleValue ?? 0,
             orderNo: (value["order_no"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil },
             episode: (value["episode"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil },
+            officialPosition: (value["official_position"] as? NSNumber).flatMap { $0.intValue > 0 ? $0.intValue : nil },
             isPaid: value["is_paid"] as? Bool,
             isAuthorized: value["is_authorized"] as? Bool,
             coverUrl: (value["cover_url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -149,6 +155,8 @@ public struct AccountSummary: Identifiable, Equatable {
     public let followers: Int?
     public let following: Int?
     public let subscriptionCount: Int?
+    public let rewardCooldownUntilMs: Int64
+    public let rewardCappedToday: Bool
 
     public var displayName: String {
         nickname.isEmpty ? "用户 \(uid)" : nickname
@@ -168,7 +176,9 @@ public struct AccountSummary: Identifiable, Equatable {
         mobile: String = "",
         followers: Int? = nil,
         following: Int? = nil,
-        subscriptionCount: Int? = nil
+        subscriptionCount: Int? = nil,
+        rewardCooldownUntilMs: Int64 = 0,
+        rewardCappedToday: Bool = false
     ) {
         self.identity = identity
         self.uid = uid
@@ -184,5 +194,7 @@ public struct AccountSummary: Identifiable, Equatable {
         self.followers = followers
         self.following = following
         self.subscriptionCount = subscriptionCount
+        self.rewardCooldownUntilMs = rewardCooldownUntilMs
+        self.rewardCappedToday = rewardCappedToday
     }
 }

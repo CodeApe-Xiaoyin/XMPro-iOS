@@ -64,72 +64,72 @@ public final class AppStorage {
 
     /// Mutates state immediately in memory and schedules an async atomic flush to disk.
     public func transaction(immediateDiskFlush: Bool = false, _ update: (inout [String: Any]) -> Void) throws {
+        if immediateDiskFlush {
+            try ioQueue.sync {
+                lock.lock()
+                defer { lock.unlock() }
+                var next = current
+                update(&next)
+                try Self.validate(next)
+                try write(next)
+                pendingFlushWork?.cancel()
+                pendingFlushWork = nil
+                current = next
+            }
+            return
+        }
         lock.lock()
+        defer { lock.unlock() }
         var next = current
         update(&next)
-        do {
-            try Self.validateShallow(next)
-        } catch {
-            lock.unlock()
-            throw error
-        }
+        try Self.validateShallow(next)
         current = next
-        let snapshot = next
-        lock.unlock()
-
-        if immediateDiskFlush {
-            let data = try JSONSerialization.data(withJSONObject: snapshot, options: [])
-            if data.count > Self.maxStateBytes {
-                throw StorageError("too_large", "资料超过大小限制，未保存更改")
-            }
-            try data.write(to: stateURL, options: [.atomic])
-        } else {
-            scheduleFlush()
-        }
+        pendingFlushWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.flushPending() }
+        pendingFlushWork = work
+        ioQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     /// Flushes any pending changes to disk synchronously (used on app background).
     public func flushNow() {
+        ioQueue.sync { flushPending() }
+    }
+
+    private func flushPending() {
         lock.lock()
-        pendingFlushWork?.cancel()
-        pendingFlushWork = nil
+        guard let work = pendingFlushWork else { lock.unlock(); return }
         let snapshot = current
         lock.unlock()
-
-        ioQueue.async { [stateURL] in
-            guard let data = try? JSONSerialization.data(withJSONObject: snapshot, options: []),
-                  data.count <= Self.maxStateBytes else { return }
-            try? data.write(to: stateURL, options: [.atomic])
+        do {
+            try write(snapshot)
+            lock.lock()
+            if pendingFlushWork === work { pendingFlushWork = nil }
+            lock.unlock()
+        } catch {
+            return
         }
     }
 
-    private func scheduleFlush() {
-        lock.lock()
-        pendingFlushWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let snapshot = self.current
-            self.lock.unlock()
-            guard let data = try? JSONSerialization.data(withJSONObject: snapshot, options: []),
-                  data.count <= Self.maxStateBytes else { return }
-            try? data.write(to: self.stateURL, options: [.atomic])
+    private func write(_ snapshot: [String: Any]) throws {
+        let data = try JSONSerialization.data(withJSONObject: snapshot)
+        guard data.count <= Self.maxStateBytes else {
+            throw StorageError("too_large", "资料超过大小限制，未保存更改")
         }
-        pendingFlushWork = work
-        lock.unlock()
-        ioQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
+        try data.write(to: stateURL, options: [.atomic])
     }
 
     private static func readState(from url: URL) throws -> [String: Any] {
+        let data = try Data(contentsOf: url)
+        guard data.count <= maxStateBytes else { throw StorageError("too_large", "资料过大") }
         do {
-            let data = try Data(contentsOf: url)
-            if data.count > maxStateBytes { throw StorageError("too_large", "资料过大") }
             guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw StorageError("corrupt", "资料文件损坏")
             }
             try validate(parsed)
             return parsed
         } catch {
+            let backup = url.deletingLastPathComponent().appendingPathComponent("state-corrupt-\(UUID().uuidString).json")
+            try FileManager.default.copyItem(at: url, to: backup)
             return defaultState()
         }
     }

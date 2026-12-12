@@ -18,6 +18,44 @@ public final class XmlyClient: QuotaSource {
     public static let qualities = ["m4a_128", "m4a_64", "mp3_64", "mp3_32", "m4a_24"]
     public static let maxCommentPageSize = 30
     public static let parallelPageFetch = 4
+    private static let quotaCacheTtlMs: Int64 = 10 * 60 * 1000
+    private static let quotaCacheLock = NSLock()
+    private static var quotaCache: [String: Quota] = [:]
+
+    public static func invalidateQuotaCache(for identity: String? = nil) {
+        quotaCacheLock.lock()
+        if let identity {
+            quotaCache.removeValue(forKey: identity)
+        } else {
+            quotaCache.removeAll()
+        }
+        quotaCacheLock.unlock()
+    }
+
+    public func invalidateQuotaCache() {
+        Self.invalidateQuotaCache(for: identity)
+    }
+
+    private func cachedSameDayQuota() -> Quota? {
+        let nowMs = ServerClock.shared.now()
+        Self.quotaCacheLock.lock()
+        let cached = Self.quotaCache[identity]
+        Self.quotaCacheLock.unlock()
+        guard let cached else { return nil }
+        guard nowMs - cached.checkedAtMs < Self.quotaCacheTtlMs else { return nil }
+        guard XmlyRewards.beijingDayKey(ms: cached.checkedAtMs) == XmlyRewards.beijingDayKey(ms: nowMs) else {
+            invalidateQuotaCache()
+            return nil
+        }
+        guard cached.newDevice || cached.remainingSeconds > 0 else { return nil }
+        return cached
+    }
+
+    private func storeCachedQuota(_ quota: Quota) {
+        Self.quotaCacheLock.lock()
+        Self.quotaCache[identity] = quota
+        Self.quotaCacheLock.unlock()
+    }
 
     public let http: XmlyHttp
     public let credentials: Credentials?
@@ -440,31 +478,85 @@ public final class XmlyClient: QuotaSource {
         )
     }
 
-    public func resolve(number: String, quality: String = "auto") async throws -> ResolvedAudio {
+    public func resolve(number: String, quality: String = "auto", knownPaid: Bool? = nil) async throws -> ResolvedAudio {
         let requested = (quality == "auto") ? "auto" : quality.lowercased()
         if requested != "auto" && !Self.qualities.contains(requested) {
             throw XmlyError("invalid_quality", "音质设置无效", definitive: true)
         }
         let id = try XmlyIdentifiers.identifier(number)
-        var info = try await trackInfoMap(id: id)
+        var info: [String: Any]
         var requiresReward = false
-        let isPaid = (info["isPaid"] as? Bool)
-        let isAuthorized = (info["isAuthorized"] as? Bool)
-        if isPaid != false && isAuthorized != true {
-            guard let account = credentials else {
-                throw XmlyError("login_required", "请先导入极速版登录信息", definitive: true)
-            }
-            let current = try await activity(name: "config", seconds: nil)
-            if !current.newDevice && current.remainingSeconds <= 0 {
-                throw XmlyError("insufficient_quota", "听时不足，请前往官方 App 或在设置中领取听时", definitive: true)
-            }
+
+        // 已知收费剧集且已有同日有效听时缓存时，直接携带 a1 一次拿到授权链接，避免每集连打 2 次 baseInfo + 1 次 config
+        if knownPaid == true, let account = credentials, !account.uid.isEmpty, let cached = cachedSameDayQuota() {
             requiresReward = true
-            info = try await trackInfoMap(id: id, reward: current)
+            do {
+                info = try await trackInfoMap(id: id, reward: cached)
+                let stillPreview = (info["isPreview"] as? Bool) == true || (info["isTrial"] as? Bool) == true
+                if stillPreview {
+                    invalidateQuotaCache()
+                    let fresh = try await activity(name: "config", seconds: nil)
+                    if !fresh.newDevice && fresh.remainingSeconds <= 0 {
+                        throw XmlyError("insufficient_quota", "听时不足，请前往官方 App 或在设置中领取听时", definitive: true)
+                    }
+                    info = try await trackInfoMap(id: id, reward: fresh)
+                }
+            } catch let error as XmlyError where error.code == "permission_denied" || error.code == "quota_rejected" {
+                invalidateQuotaCache()
+                let fresh = try await activity(name: "config", seconds: nil)
+                if !fresh.newDevice && fresh.remainingSeconds <= 0 {
+                    throw XmlyError("insufficient_quota", "听时不足，请前往官方 App 或在设置中领取听时", definitive: true)
+                }
+                info = try await trackInfoMap(id: id, reward: fresh)
+            }
             if (info["isPaid"] as? Bool) == false || (info["isAuthorized"] as? Bool) == true {
                 requiresReward = false
             }
-            if account.uid.isEmpty {
-                throw XmlyError("login_required", "请先登录", definitive: true)
+        } else {
+            info = try await trackInfoMap(id: id)
+            let isPaid = (info["isPaid"] as? Bool)
+            let isAuthorized = (info["isAuthorized"] as? Bool)
+            if isPaid != false && isAuthorized != true {
+                guard let account = credentials else {
+                    throw XmlyError("login_required", "请先导入极速版登录信息", definitive: true)
+                }
+                if account.uid.isEmpty {
+                    throw XmlyError("login_required", "请先登录", definitive: true)
+                }
+                let cached = cachedSameDayQuota()
+                let usedCachedQuota = (cached != nil)
+                let current: Quota
+                if let cached {
+                    current = cached
+                } else {
+                    current = try await activity(name: "config", seconds: nil)
+                }
+                if !current.newDevice && current.remainingSeconds <= 0 {
+                    throw XmlyError("insufficient_quota", "听时不足，请前往官方 App 或在设置中领取听时", definitive: true)
+                }
+                requiresReward = true
+                do {
+                    info = try await trackInfoMap(id: id, reward: current)
+                    let stillPreview = (info["isPreview"] as? Bool) == true || (info["isTrial"] as? Bool) == true
+                    if usedCachedQuota && stillPreview {
+                        invalidateQuotaCache()
+                        let fresh = try await activity(name: "config", seconds: nil)
+                        if !fresh.newDevice && fresh.remainingSeconds <= 0 {
+                            throw XmlyError("insufficient_quota", "听时不足，请前往官方 App 或在设置中领取听时", definitive: true)
+                        }
+                        info = try await trackInfoMap(id: id, reward: fresh)
+                    }
+                } catch let error as XmlyError where usedCachedQuota && (error.code == "permission_denied" || error.code == "quota_rejected") {
+                    invalidateQuotaCache()
+                    let fresh = try await activity(name: "config", seconds: nil)
+                    if !fresh.newDevice && fresh.remainingSeconds <= 0 {
+                        throw XmlyError("insufficient_quota", "听时不足，请前往官方 App 或在设置中领取听时", definitive: true)
+                    }
+                    info = try await trackInfoMap(id: id, reward: fresh)
+                }
+                if (info["isPaid"] as? Bool) == false || (info["isAuthorized"] as? Bool) == true {
+                    requiresReward = false
+                }
             }
         }
         if (info["isPreview"] as? Bool) == true || (info["isTrial"] as? Bool) == true {
@@ -704,7 +796,9 @@ public final class XmlyClient: QuotaSource {
             }
             remaining = num
         }
-        return Quota(remainingSeconds: remaining, newDevice: newDevice, checkedAtMs: ServerClock.shared.now())
+        let quota = Quota(remainingSeconds: remaining, newDevice: newDevice, checkedAtMs: ServerClock.shared.now())
+        storeCachedQuota(quota)
+        return quota
     }
 
     // MARK: - Helpers

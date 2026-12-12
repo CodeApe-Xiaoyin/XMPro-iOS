@@ -261,7 +261,10 @@ public final class MainViewModel: ObservableObject {
     private var commentsTrackNumber: String = ""
     private var danmakuCache: [String: [DanmakuEntry]] = [:]
     private var queueAlbumId: String = ""
-    private var queueLoadedPages: Set<Int> = []
+    private var queueGeneration = 0
+    private var playbackTask: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
+    private var pendingTrackId: String?
     private var isInBackground: Bool = false
 
     private var playSeq: Int = 0
@@ -272,6 +275,14 @@ public final class MainViewModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var tickerTask: Task<Void, Never>?
     private var autoClaimTask: Task<Void, Never>?
+    private var claimPass: Task<Void, Never>?
+    private var lastClaimCheck: Date?
+    private var claimAccount: String?
+    private var claimRequested = false
+    private var lastObservedBeijingDay: String = XmlyRewards.beijingDayKey(ms: ServerClock.shared.now())
+    private var midnightTickCounter: Int = 0
+    private var lastForegroundHistorySyncAt: Date = .distantPast
+    private var searchGeneration = 0
     private var queueExpandTask: Task<Void, Never>?
 
     public static let novelPreferredSubcategories = [
@@ -303,7 +314,10 @@ public final class MainViewModel: ObservableObject {
     deinit {
         tickerTask?.cancel()
         autoClaimTask?.cancel()
+        claimPass?.cancel()
         queueExpandTask?.cancel()
+        playbackTask?.cancel()
+        recoveryTask?.cancel()
     }
 
     public var currentAccount: AccountSummary? {
@@ -341,6 +355,8 @@ public final class MainViewModel: ObservableObject {
 
     public var currentEpisodeDisplayNumber: Int {
         if let t = playingTrack {
+            if queueAll.indices.contains(queueIndex), queueAll[queueIndex].id == t.id,
+               let position = queueAll[queueIndex].officialPosition { return position }
             return t.officialPosition ?? t.orderNo ?? (queueIndex + 1)
         }
         return queueIndex + 1
@@ -348,7 +364,7 @@ public final class MainViewModel: ObservableObject {
 
     private var queueTotalPages: Int {
         guard queueAlbumTotal > 0 else { return 0 }
-        return min((queueAlbumTotal + XmlyIdentifiers.albumPageSize - 1) / XmlyIdentifiers.albumPageSize, 60)
+        return (queueAlbumTotal - 1) / XmlyIdentifiers.albumPageSize + 1
     }
 
     private var firstLoadedOfficialPosition: Int {
@@ -425,9 +441,7 @@ public final class MainViewModel: ObservableObject {
         }.store(in: &cancellables)
 
         player.onTrackEnded = { [weak self] endedId in
-            Task { @MainActor in
-                self?.handleTrackEnded(mediaId: endedId)
-            }
+            self?.handleTrackEnded(mediaId: endedId)
         }
         player.onRemoteNext = { [weak self] in
             Task { @MainActor in self?.nextTrack() }
@@ -439,7 +453,10 @@ public final class MainViewModel: ObservableObject {
             Task { @MainActor in self?.togglePlayback() }
         }
         player.onUserPause = { [weak self] in
-            Task { @MainActor in self?.syncProgress(force: true) }
+            guard let self else { return }
+            self.cancelPlaybackRequest()
+            self.syncProgress(force: true)
+            self.saveCurrentSession()
         }
 
         container.downloads.$tasks
@@ -458,9 +475,11 @@ public final class MainViewModel: ObservableObject {
         progress.positionMs = session.positionMs
         progress.durationMs = Int64(max(0, session.track.duration) * 1000)
         playingQuality = session.quality
-        queueAlbumId = session.track.albumKey
+        let orderedAlbum = session.isAlbumQueue && session.queue.allSatisfy {
+            $0.albumKey == session.track.albumKey && ($0.officialPosition ?? $0.orderNo ?? 0) > 0
+        }
+        queueAlbumId = orderedAlbum ? session.track.albumKey : ""
         queueAlbumTotal = 0
-        queueLoadedPages = []
         syncQueueRangeForIndex(queueIndex)
 
         if !queueAlbumId.isEmpty {
@@ -474,8 +493,9 @@ public final class MainViewModel: ObservableObject {
     private func refreshQueueAlbumMetadataIfNeeded(albumId: String) async {
         guard !albumId.isEmpty, queueAlbumId == albumId else { return }
         guard let client = try? container.client(container.activeAccount) else { return }
+        let generation = queueGeneration
         let total = await client.albumTrackCount(albumId: albumId)
-        guard queueAlbumId == albumId else { return }
+        guard generation == queueGeneration, queueAlbumId == albumId else { return }
         if total > queueAlbumTotal {
             queueAlbumTotal = total
         }
@@ -507,7 +527,6 @@ public final class MainViewModel: ObservableObject {
 
         // Aggressive memory trim for iOS background audio (Jetsam protection)
         player.setBackgroundMode(true)
-        queueExpandTask?.cancel()
         danmakuCache.removeAll()
         danmakuEntries = []
         if !commentsOpen {
@@ -542,11 +561,13 @@ public final class MainViewModel: ObservableObject {
         isInBackground = false
         player.setBackgroundMode(false)
         container.resetConnections()
+        requestAutoClaim()
         ImageCache.shared.notifyForegroundRestore()
         if let track = playingTrack, danmakuEnabled, danmakuEntries.isEmpty, playerOpen {
             prefetchDanmaku(trackNumber: track.number)
         }
-        if signedIn {
+        if signedIn, Date().timeIntervalSince(lastForegroundHistorySyncAt) >= 30 {
+            lastForegroundHistorySyncAt = Date()
             Task { await refreshHistory() }
         }
     }
@@ -564,18 +585,27 @@ public final class MainViewModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    private func expireSleepTimerIfNeeded() -> Bool {
+        guard let deadline = sleepDeadline, deadline <= Date() else { return false }
+        clearSleepTimer()
+        player.pause()
+        showToast("定时关闭已到点，已暂停播放")
+        return true
+    }
+
     private func tick() {
+        midnightTickCounter += 1
+        if midnightTickCounter >= 15 {
+            midnightTickCounter = 0
+            checkBeijingMidnightRollover()
+        }
+
+        if expireSleepTimerIfNeeded() { return }
         // Sleep timer countdown
         if let deadline = sleepDeadline {
             let rem = Int(ceil(deadline.timeIntervalSinceNow))
-            if rem <= 0 {
-                sleepDeadline = nil
-                progress.sleepRemainingSeconds = 0
-                if progress.isPlaying {
-                    player.pause()
-                    showToast("定时关闭已到点，已暂停播放")
-                }
-            } else if progress.sleepRemainingSeconds != rem {
+            if progress.sleepRemainingSeconds != rem {
                 progress.sleepRemainingSeconds = rem
             }
         } else if progress.sleepRemainingSeconds != 0 {
@@ -587,27 +617,15 @@ public final class MainViewModel: ObservableObject {
         // Outro skip check
         let durMs = progress.durationMs
         let posMs = progress.positionMs
-        if skipTrimEnabled && durMs > 10_000 && outroSkippedTrackId != track.id {
+        if !playbackResolving && skipTrimEnabled && durMs > 10_000 && outroSkippedTrackId != track.id {
             let outroMs = effectiveOutroMs()
             if outroMs > 0 {
                 let threshold = max(2_000, durMs - outroMs)
                 if posMs >= threshold {
                     outroSkippedTrackId = track.id
-                    if sleepRemainingTracks > 0 {
-                        sleepRemainingTracks -= 1
-                        if sleepRemainingTracks == 0 {
-                            player.pause()
-                            showToast("定时已到，已暂停播放")
-                            return
-                        }
-                    }
-                    if queueLoopMode == .repeatOne {
-                        startTrack(track, resumePositionMs: 0, resetRecovery: true)
-                    } else if queueIndex + 1 < queueAll.count {
-                        nextTrack()
-                    } else {
-                        player.pause()
-                    }
+                    player.pause()
+                    player.beginBackgroundTransition()
+                    handleTrackEnded(mediaId: track.id)
                     return
                 }
             }
@@ -620,16 +638,82 @@ public final class MainViewModel: ObservableObject {
         }
     }
 
+    private func checkBeijingMidnightRollover() {
+        let nowMs = ServerClock.shared.now()
+        let today = XmlyRewards.beijingDayKey(ms: nowMs)
+        guard today != lastObservedBeijingDay else { return }
+        guard XmlyRewards.secondsPastBeijingMidnight(ms: nowMs) >= XmlyRewards.midnightJitterSeconds else { return }
+        lastObservedBeijingDay = today
+        lastClaimCheck = nil
+        XmlyClient.invalidateQuotaCache()
+        refreshAccounts()
+        requestAutoClaim(force: false)
+    }
+
     private func startAutoClaimLoop() {
         autoClaimTask?.cancel()
+        let pastMidnight = XmlyRewards.secondsPastBeijingMidnight(ms: ServerClock.shared.now())
+        if pastMidnight >= XmlyRewards.midnightJitterSeconds {
+            requestAutoClaim()
+        }
         autoClaimTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5 * 60 * 1_000_000_000)
-                guard let self, self.autoClaim, let active = self.container.activeAccount else { continue }
-                if self.currentAccount?.paused == true { continue }
-                _ = try? await self.container.refreshRewards(identity: active)
-                self.refreshAccounts()
+            if pastMidnight < XmlyRewards.midnightJitterSeconds {
+                let waitSec = UInt64(max(1, XmlyRewards.midnightJitterSeconds - pastMidnight))
+                try? await Task.sleep(nanoseconds: waitSec * 1_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.requestAutoClaim()
             }
+            while !Task.isCancelled {
+                // 仅作低频兜底（30 分钟），当日已核验且余额充足或已达上限时不会发出任何网络请求
+                try? await Task.sleep(nanoseconds: 30 * 60 * 1_000_000_000)
+                guard !Task.isCancelled, let self else { break }
+                self.checkBeijingMidnightRollover()
+                self.requestAutoClaim()
+            }
+        }
+    }
+
+    private func requestAutoClaim(force: Bool = false) {
+        guard autoClaim, let identity = container.activeAccount,
+              let account = accounts.first(where: { $0.identity == identity }), !account.paused else { return }
+        let nowMs = ServerClock.shared.now()
+        let today = XmlyRewards.beijingDayKey(ms: nowMs)
+        if today != lastObservedBeijingDay {
+            lastObservedBeijingDay = today
+            lastClaimCheck = nil
+            XmlyClient.invalidateQuotaCache(for: identity)
+        }
+        guard container.shouldRunAutoClaim(identity: identity, nowMs: nowMs, forceSameDay: force) else { return }
+        if claimPass != nil {
+            if force || claimAccount != identity { claimRequested = true }
+            return
+        }
+        if !force, claimAccount == identity, let lastClaimCheck, Date().timeIntervalSince(lastClaimCheck) < 60 { return }
+        claimAccount = identity
+        lastClaimCheck = Date()
+        claimPass = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.claimPass = nil
+                if self.claimRequested {
+                    self.claimRequested = false
+                    self.requestAutoClaim(force: true)
+                }
+            }
+            guard !Task.isCancelled, self.autoClaim, self.container.activeAccount == identity else { return }
+            do {
+                _ = try await self.container.refreshRewards(identity: identity, forceSameDay: force)
+            } catch let error as XmlyError {
+                let shouldNotify = force || error.code == "rate_limited" || !error.definitive
+                if self.container.activeAccount == identity && !self.isInBackground && !Task.isCancelled && shouldNotify {
+                    self.showToast(error.localizedDescription)
+                }
+            } catch {
+                if self.container.activeAccount == identity && !self.isInBackground && !Task.isCancelled {
+                    self.showToast(error.localizedDescription)
+                }
+            }
+            self.refreshAccounts()
         }
     }
 
@@ -898,6 +982,8 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func clearSearch() {
+        searchGeneration += 1
+        searchLoading = false
         searchQuery = ""
         searchActive = false
         searchAlbums = []
@@ -909,12 +995,15 @@ public final class MainViewModel: ObservableObject {
     private func runSearch(reset: Bool) async {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        searchGeneration += 1
+        let generation = searchGeneration
         searchLoading = true
         searchError = nil
         let page = reset ? 1 : (searchPage + 1)
         do {
             let client = try container.client(container.activeAccount)
             let res = try await client.search(query: q, kind: searchKind, page: page, pageSize: 20)
+            guard generation == searchGeneration else { return }
             if reset {
                 searchAlbums = res.albums
                 searchTracks = res.tracks
@@ -931,6 +1020,7 @@ public final class MainViewModel: ObservableObject {
             let count = (searchKind == "album") ? searchAlbums.count : searchTracks.count
             searchHasMore = count < res.total && !(searchKind == "album" ? res.albums.isEmpty : res.tracks.isEmpty)
         } catch {
+            guard generation == searchGeneration else { return }
             searchError = error.localizedDescription
         }
         searchLoading = false
@@ -1090,9 +1180,6 @@ public final class MainViewModel: ObservableObject {
     // MARK: - Playback & Queue
 
     public func playSingle(_ track: Track, resumePositionMs: Int64 = 0) {
-        queueAlbumId = ""
-        queueAlbumTotal = 1
-        queueLoadedPages = []
         playQueue([track], index: 0, resumePositionMs: resumePositionMs)
     }
 
@@ -1102,34 +1189,21 @@ public final class MainViewModel: ObservableObject {
             playSingle(track, resumePositionMs: resumePositionMs)
             return
         }
-        if openAlbumId == aid, let idx = albumTracks.firstIndex(where: { $0.id == track.id }) {
-            playQueue(albumTracks, index: idx, resumePositionMs: resumePositionMs)
-            expandFullAlbumQueueIfNeeded(albumId: aid, total: albumTotal)
+        if container.downloads.hasLocal(trackId: track.id) {
+            startTrack(track, resumePositionMs: resumePositionMs, queue: QueueSelection(single: track))
             return
         }
-        playbackResolving = true
-        Task {
-            do {
-                let client = try container.client(container.activeAccount)
-                let hint = track.orderNo ?? track.episode ?? XmlyIdentifiers.episodeHint(track.title)
-                if let page = try await client.albumPageWith(albumId: aid, trackId: track.id, hintOrdinal: hint),
-                   let idx = page.tracks.firstIndex(where: { $0.id == track.id }) {
-                    playQueue(page.tracks, index: idx, resumePositionMs: resumePositionMs)
-                    expandFullAlbumQueueIfNeeded(albumId: aid, total: page.total)
-                } else {
-                    playQueue([track], index: 0, resumePositionMs: resumePositionMs)
-                }
-            } catch {
-                playQueue([track], index: 0, resumePositionMs: resumePositionMs)
-            }
-            playbackResolving = false
-        }
+        startTrack(track, resumePositionMs: resumePositionMs, locateAlbum: true)
     }
 
     public func playFromAlbumTracks(_ tracks: [Track], albumId: String, total: Int, startingAt track: Track, resumePositionMs: Int64 = 0) {
         if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
-            playQueue(tracks, index: idx, resumePositionMs: resumePositionMs)
-            expandFullAlbumQueueIfNeeded(albumId: albumId, total: total)
+            var lower = idx
+            var upper = idx
+            while lower > 0 && Self.adjacent(tracks[lower - 1], tracks[lower]) { lower -= 1 }
+            while upper + 1 < tracks.count && Self.adjacent(tracks[upper], tracks[upper + 1]) { upper += 1 }
+            let selection = QueueSelection(Array(tracks[lower...upper]), albumId: albumId, total: total)
+            startTrack(tracks[idx], resumePositionMs: resumePositionMs, queue: selection)
         } else {
             playInAlbum(track, resumePositionMs: resumePositionMs)
         }
@@ -1138,9 +1212,6 @@ public final class MainViewModel: ObservableObject {
     public func playUpdates(startingAt track: Track) {
         let list = updates.map { $0.track }
         if let idx = list.firstIndex(where: { $0.id == track.id }) {
-            queueAlbumId = ""
-            queueAlbumTotal = list.count
-            queueLoadedPages = []
             playQueue(list, index: idx, resumePositionMs: 0)
         } else {
             playSingle(track)
@@ -1150,21 +1221,12 @@ public final class MainViewModel: ObservableObject {
     public func playQueue(_ queue: [Track], index: Int, resumePositionMs: Int64 = 0) {
         guard !queue.isEmpty else { return }
         let safeIdx = max(0, min(index, queue.count - 1))
-        syncProgress(force: true)
-
-        queueAll = queue
-        queueIndex = safeIdx
-        syncQueueRangeForIndex(safeIdx)
-        let target = queue[safeIdx]
-        startTrack(target, resumePositionMs: resumePositionMs, resetRecovery: true)
+        startTrack(queue[safeIdx], resumePositionMs: resumePositionMs, queue: QueueSelection(queue))
     }
 
     public func selectQueueTrack(_ track: Track) {
-        guard let idx = queueAll.firstIndex(where: { $0.id == track.id }) else { return }
-        syncProgress(force: true)
-        queueIndex = idx
-        syncQueueRangeForIndex(idx)
-        startTrack(track, resumePositionMs: 0, resetRecovery: true)
+        guard queueAll.contains(where: { $0.id == track.id }) else { return }
+        startTrack(track, resumePositionMs: 0)
     }
 
     public func setQueueRange(start: Int, end: Int) {
@@ -1189,9 +1251,6 @@ public final class MainViewModel: ObservableObject {
     /// page if needed (especially after cold session restore).
     public func prepareQueueForPresentation() {
         guard !queueAll.isEmpty else { return }
-        if queueAlbumId.isEmpty, let aid = playingTrack?.albumKey, !aid.isEmpty {
-            queueAlbumId = aid
-        }
         syncQueueRangeForIndex(queueIndex)
 
         if !queueAlbumId.isEmpty && queueAlbumTotal <= queueAll.count {
@@ -1229,13 +1288,13 @@ public final class MainViewModel: ObservableObject {
         let nextPage = (lastLoadedOfficialPosition / XmlyIdentifiers.albumPageSize) + 1
         if queueTotalPages > 0 && nextPage > queueTotalPages { return }
 
+        let generation = queueGeneration
         queueLoadingMore = true
         Task {
-            defer { self.queueLoadingMore = false }
+            defer { if queueGeneration == generation { queueLoadingMore = false } }
             guard let client = try? container.client(container.activeAccount),
                   let res = try? await client.album(albumId: albumId, page: nextPage) else { return }
-            guard playingTrack?.albumKey == albumId else { return }
-            queueLoadedPages.insert(nextPage)
+            guard queueGeneration == generation, queueAlbumId == albumId else { return }
             if res.total > queueAlbumTotal {
                 queueAlbumTotal = res.total
             }
@@ -1257,12 +1316,12 @@ public final class MainViewModel: ObservableObject {
         guard firstPos > 1 else { return }
         let prevPage = max(1, (firstPos - 2) / XmlyIdentifiers.albumPageSize + 1)
 
+        let generation = queueGeneration
         queueLoadingPrevious = true
-        defer { queueLoadingPrevious = false }
+        defer { if queueGeneration == generation { queueLoadingPrevious = false } }
         guard let client = try? container.client(container.activeAccount),
               let res = try? await client.album(albumId: albumId, page: prevPage) else { return }
-        guard playingTrack?.albumKey == albumId else { return }
-        queueLoadedPages.insert(prevPage)
+        guard queueGeneration == generation, queueAlbumId == albumId else { return }
         if res.total > queueAlbumTotal {
             queueAlbumTotal = res.total
         }
@@ -1274,7 +1333,7 @@ public final class MainViewModel: ObservableObject {
         let oldFirstId = queueAll.indices.contains(queueRangeStart - 1) ? queueAll[queueRangeStart - 1].id : nil
         let oldLastId = queueAll.indices.contains(queueRangeEnd - 1) ? queueAll[queueRangeEnd - 1].id : nil
 
-        var byId = Dictionary(uniqueKeysWithValues: queueAll.map { ($0.id, $0) })
+        var byId = Dictionary(queueAll.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for t in incoming {
             byId[t.id] = t
         }
@@ -1310,33 +1369,48 @@ public final class MainViewModel: ObservableObject {
         queueRangeEnd = end
     }
 
-    private func expandFullAlbumQueueIfNeeded(albumId: String, total: Int) {
+    private struct QueueSelection {
+        let tracks: [Track]
+        let albumId: String
+        let total: Int
+
+        init(_ tracks: [Track], albumId: String = "", total: Int = 0) {
+            self.tracks = tracks
+            self.albumId = albumId
+            self.total = albumId.isEmpty ? tracks.count : total
+        }
+
+        init(single track: Track) {
+            self.init([track], albumId: (track.officialPosition ?? track.orderNo ?? 0) > 0 ? track.albumKey : "")
+        }
+    }
+
+    private static func adjacent(_ left: Track, _ right: Track) -> Bool {
+        guard let first = left.officialPosition, let second = right.officialPosition else { return true }
+        return second == first + 1
+    }
+
+    private func resetQueueTasks() {
+        queueGeneration += 1
         queueExpandTask?.cancel()
-        queueAlbumId = albumId
-        queueAlbumTotal = max(total, queueAll.count)
-        queueLoadedPages = []
-        if let firstPos = queueAll.first?.officialPosition {
-            queueLoadedPages.insert((firstPos - 1) / XmlyIdentifiers.albumPageSize + 1)
-        }
-        if let lastPos = queueAll.last?.officialPosition {
-            queueLoadedPages.insert((lastPos - 1) / XmlyIdentifiers.albumPageSize + 1)
-        }
-        maybeFetchNextQueuePage()
+        queueExpandTask = nil
+        queueLoadingMore = false
+        queueLoadingPrevious = false
     }
 
     private func maybeFetchNextQueuePage() {
-        guard !queueAlbumId.isEmpty, !queueLoadingMore else { return }
+        guard !queueAlbumId.isEmpty, !queueLoadingMore, queueExpandTask == nil else { return }
         let remaining = queueAll.count - 1 - queueIndex
         guard remaining <= 20, hasMoreAlbumQueuePages else { return }
         let nextPage = (lastLoadedOfficialPosition / XmlyIdentifiers.albumPageSize) + 1
         if queueTotalPages > 0 && nextPage > queueTotalPages { return }
         let albumId = queueAlbumId
-        queueExpandTask?.cancel()
+        let generation = queueGeneration
         queueExpandTask = Task {
+            defer { if generation == queueGeneration { queueExpandTask = nil } }
             guard let client = try? container.client(container.activeAccount),
                   let res = try? await client.album(albumId: albumId, page: nextPage) else { return }
-            guard !Task.isCancelled, playingTrack?.albumKey == albumId else { return }
-            queueLoadedPages.insert(nextPage)
+            guard !Task.isCancelled, generation == queueGeneration, queueAlbumId == albumId else { return }
             if res.total > queueAlbumTotal {
                 queueAlbumTotal = res.total
             }
@@ -1344,33 +1418,46 @@ public final class MainViewModel: ObservableObject {
         }
     }
 
-    private func startTrack(_ track: Track, resumePositionMs: Int64, resetRecovery: Bool) {
+    private func cancelPlaybackRequest() {
         playSeq += 1
+        playbackTask?.cancel()
+        playbackTask = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        pendingTrackId = nil
+        playbackResolving = false
+    }
+
+    private func startTrack(_ requested: Track, resumePositionMs: Int64, queue: QueueSelection? = nil,
+                            locateAlbum: Bool = false, resetRecovery: Bool = true) {
+        cancelPlaybackRequest()
         let seq = playSeq
         if resetRecovery { recoveryCount = 0 }
-        outroSkippedTrackId = nil
-        playingTrack = track
+        pendingTrackId = requested.id
         playbackResolving = true
-        progress.durationMs = Int64(max(0, track.duration) * 1000)
-        progress.positionMs = max(0, resumePositionMs)
-        trackStartedAtMs = ServerClock.shared.now()
-        maybeFetchNextQueuePage()
-
-        Task {
-            // Fetch official skip segment if album changed
-            if !track.albumKey.isEmpty && officialSkipSegment?.albumId != track.albumKey {
-                if let client = try? container.client(container.activeAccount) {
-                    officialSkipSegment = try? await client.skipSegment(albumId: track.albumKey)
+        playbackTask = Task {
+            var track = requested
+            var selection = queue
+            if locateAlbum {
+                let hint = requested.officialPosition ?? requested.orderNo ?? requested.episode ?? XmlyIdentifiers.episodeHint(requested.title)
+                if let client = try? container.client(container.activeAccount),
+                   let page = try? await client.albumPageWith(albumId: requested.albumKey, trackId: requested.id, hintOrdinal: hint),
+                   let located = page.tracks.first(where: { $0.id == requested.id }) {
+                    selection = QueueSelection(page.tracks, albumId: requested.albumKey, total: page.total)
+                    track = located
+                } else {
+                    selection = QueueSelection(single: requested)
                 }
             }
-
-            // Only prefetch danmaku when app is in foreground and danmaku is enabled
-            if !isInBackground && danmakuEnabled {
-                prefetchDanmaku(trackNumber: track.number)
-            }
-
+            guard seq == playSeq else { return }
             do {
                 let localUrl = container.downloads.localFile(trackId: track.id)
+                var segment = officialSkipSegment?.albumId == track.albumKey ? officialSkipSegment : nil
+                if localUrl == nil, skipTrimEnabled, skipTrimMode == "smart", segment == nil,
+                   !track.albumKey.isEmpty, let client = try? container.client(container.activeAccount) {
+                    segment = try? await client.skipSegment(albumId: track.albumKey)
+                    try Task.checkCancellation()
+                }
                 let finalUrl: URL
                 var resolvedTrack = track
                 var qualityLabel = "本地文件"
@@ -1378,9 +1465,13 @@ public final class MainViewModel: ObservableObject {
                 if let localUrl {
                     finalUrl = localUrl
                 } else {
-                    let resolved = try await resolveWithRetry(trackNumber: track.number, quality: qualitySetting)
+                    let resolved = try await resolveWithRetry(
+                        trackNumber: track.number,
+                        quality: qualitySetting,
+                        knownPaid: track.isPaid
+                    )
                     guard seq == playSeq else { return }
-                    guard let url = URL(string: resolved.url) else {
+                    guard resolved.track.id == track.id, let url = URL(string: resolved.url) else {
                         throw XmlyError("invalid_media", "音频地址无效")
                     }
                     finalUrl = url
@@ -1388,7 +1479,23 @@ public final class MainViewModel: ObservableObject {
                     qualityLabel = resolved.actualQuality
                 }
 
-                guard seq == playSeq else { return }
+                guard seq == playSeq, !expireSleepTimerIfNeeded() else { return }
+                let nextQueue = selection?.tracks ?? queueAll
+                guard let index = nextQueue.firstIndex(where: { $0.id == track.id }) else {
+                    throw XmlyError("queue_changed", "播放列表已更新，请重新选择")
+                }
+                if player.hasMedia(), playingTrack?.id != track.id { syncProgress(force: true) }
+                if let selection {
+                    resetQueueTasks()
+                    queueAll = selection.tracks
+                    queueAlbumId = selection.albumId
+                    queueAlbumTotal = selection.total
+                }
+                queueIndex = index
+                syncQueueRangeForIndex(index)
+                officialSkipSegment = segment
+                outroSkippedTrackId = nil
+                trackStartedAtMs = ServerClock.shared.now()
                 let durMs = Int64(max(resolvedTrack.duration, track.duration) * 1000)
                 var startMs = max(0, resumePositionMs)
                 if startMs == 0 && skipTrimEnabled {
@@ -1398,9 +1505,11 @@ public final class MainViewModel: ObservableObject {
                     }
                 }
 
-                playingTrack = resolvedTrack
+                playingTrack = resolvedTrack.albumKey.isEmpty && !track.albumKey.isEmpty ? track : resolvedTrack
                 playingQuality = qualityLabel
                 progress.durationMs = durMs
+                progress.positionMs = startMs
+                pendingTrackId = nil
                 playbackResolving = false
                 let subtitle = [resolvedTrack.album, resolvedTrack.artist].filter { !$0.isEmpty }.joined(separator: " · ")
 
@@ -1415,8 +1524,11 @@ public final class MainViewModel: ObservableObject {
                     startPositionMs: startMs
                 )
                 saveCurrentSession()
+                maybeFetchNextQueuePage()
+                if !isInBackground && danmakuEnabled { prefetchDanmaku(trackNumber: track.number) }
             } catch {
                 guard seq == playSeq else { return }
+                pendingTrackId = nil
                 playbackResolving = false
                 player.endBackgroundTransition()
                 showToast(error.localizedDescription)
@@ -1424,16 +1536,48 @@ public final class MainViewModel: ObservableObject {
         }
     }
 
-    private func resolveWithRetry(trackNumber: String, quality: String) async throws -> ResolvedAudio {
+    private func resolveWithRetry(trackNumber: String, quality: String, knownPaid: Bool? = nil) async throws -> ResolvedAudio {
         let delays: [UInt64] = [0, 1_000_000_000, 2_500_000_000]
         var lastError: Error?
+        var attemptedPlaybackClaim = false
         for wait in delays {
-            if wait > 0 { try? await Task.sleep(nanoseconds: wait) }
+            try Task.checkCancellation()
+            if wait > 0 { try await Task.sleep(nanoseconds: wait) }
             do {
                 let client = try container.client(container.activeAccount)
-                return try await client.resolve(number: trackNumber, quality: quality)
+                return try await client.resolve(number: trackNumber, quality: quality, knownPaid: knownPaid)
             } catch let err as XmlyError {
                 lastError = err
+                if err.code == "rate_limited", let identity = container.activeAccount {
+                    container.recordRateLimit(identity: identity, retryAfter: err.retryAfter ?? 3600)
+                    refreshAccounts()
+                    throw err
+                }
+                if err.code == "insufficient_quota", let identity = container.activeAccount {
+                    container.markQuotaExhausted(identity: identity)
+                    refreshAccounts()
+                }
+                let recoverableAuth = err.code == "insufficient_quota" ||
+                    err.code == "preview_only" ||
+                    err.code == "quota_rejected"
+                if !attemptedPlaybackClaim && recoverableAuth && autoClaim,
+                   let identity = container.activeAccount {
+                    attemptedPlaybackClaim = true
+                    do {
+                        if let _ = try await container.claimForPlaybackIfNeeded(identity: identity) {
+                            refreshAccounts()
+                            let retryClient = try container.client(identity)
+                            return try await retryClient.resolve(number: trackNumber, quality: quality, knownPaid: knownPaid)
+                        }
+                    } catch let claimErr as XmlyError {
+                        refreshAccounts()
+                        if claimErr.code == "rate_limited" {
+                            throw claimErr
+                        }
+                    } catch {
+                        refreshAccounts()
+                    }
+                }
                 if err.definitive { throw err }
             } catch {
                 lastError = error
@@ -1443,13 +1587,14 @@ public final class MainViewModel: ObservableObject {
     }
 
     private func handlePlaybackFailure(message: String, atMs: Int64) {
-        guard let track = playingTrack else { return }
+        guard let track = playingTrack, !playbackResolving, player.currentMediaId == track.id, player.wantsPlayback else { return }
         if recoveryCount < 3 {
             recoveryCount += 1
             showToast("网络波动，正在自动重连（\(recoveryCount)/3）…")
-            Task {
+            recoveryTask?.cancel()
+            recoveryTask = Task {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard playingTrack?.id == track.id else { return }
+                guard !Task.isCancelled, playingTrack?.id == track.id, player.wantsPlayback else { return }
                 startTrack(track, resumePositionMs: atMs, resetRecovery: false)
             }
         } else {
@@ -1458,9 +1603,9 @@ public final class MainViewModel: ObservableObject {
     }
 
     private func handleTrackEnded(mediaId: String?) {
-        guard let track = playingTrack else { return }
-        if let mediaId, mediaId != track.id { return }
+        guard let track = playingTrack, mediaId == track.id, !expireSleepTimerIfNeeded(), !playbackResolving else { return }
         syncProgress(force: true)
+        saveCurrentSession()
         if sleepRemainingTracks > 0 {
             sleepRemainingTracks -= 1
             if sleepRemainingTracks == 0 {
@@ -1473,15 +1618,13 @@ public final class MainViewModel: ObservableObject {
             startTrack(track, resumePositionMs: 0, resetRecovery: true)
             return
         }
-        if queueIndex + 1 < queueAll.count {
-            nextTrack()
-        } else {
-            player.endBackgroundTransition()
-        }
+        moveInQueue(by: 1, automatic: true)
     }
 
     public func togglePlayback() {
-        if player.hasMedia() {
+        if playbackResolving {
+            player.pause()
+        } else if player.hasMedia() && player.lastError == nil {
             player.toggle()
         } else if let track = playingTrack {
             startTrack(track, resumePositionMs: progress.positionMs, resetRecovery: true)
@@ -1490,57 +1633,106 @@ public final class MainViewModel: ObservableObject {
 
     public func stopPlayback() {
         syncProgress(force: true)
-        queueExpandTask?.cancel()
+        resetPlayback()
+        container.savePlaySession(nil)
+    }
+
+    public func restoreBackup(_ data: Data) throws -> BackupImportResult {
+        let result = try BackupManager(container: container).importData(data)
+        resetPlayback()
+        loadSettingsFromContainer()
+        applyChannelPreferences()
+        restoreSession()
+        return result
+    }
+
+    private func resetPlayback() {
+        cancelPlaybackRequest()
+        clearSleepTimer()
+        resetQueueTasks()
         player.stop()
         playingTrack = nil
+        playingQuality = ""
+        officialSkipSegment = nil
+        outroSkippedTrackId = nil
         queueAll = []
         queueIndex = 0
         queueAlbumId = ""
         queueAlbumTotal = 0
-        queueLoadedPages = []
-        queueLoadingMore = false
-        queueLoadingPrevious = false
         progress.positionMs = 0
         progress.durationMs = 0
         progress.isPlaying = false
         playerOpen = false
-        container.savePlaySession(nil)
     }
 
     public func nextTrack() {
-        guard !queueAll.isEmpty else { return }
-        let next = queueIndex + 1
-        guard next < queueAll.count else {
-            showToast("已经是待播列表最后一集")
-            player.endBackgroundTransition()
-            return
-        }
-        syncProgress(force: true)
-        queueIndex = next
-        syncQueueRangeForIndex(next)
-        startTrack(queueAll[next], resumePositionMs: 0, resetRecovery: true)
+        moveInQueue(by: 1)
     }
 
     public func previousTrack() {
-        guard !queueAll.isEmpty else { return }
-        if queueIndex <= 0 {
-            player.seekTo(positionMs: 0)
-            player.resume()
+        moveInQueue(by: -1)
+    }
+
+    private func moveInQueue(by direction: Int, automatic: Bool = false) {
+        guard !queueAll.isEmpty else { player.endBackgroundTransition(); return }
+        let base = pendingTrackId.flatMap { pending in queueAll.firstIndex { $0.id == pending } } ?? queueIndex
+        let target = base + direction
+        if queueAll.indices.contains(target) {
+            startTrack(queueAll[target], resumePositionMs: 0)
             return
         }
-        syncProgress(force: true)
-        let prev = queueIndex - 1
-        queueIndex = prev
-        syncQueueRangeForIndex(prev)
-        startTrack(queueAll[prev], resumePositionMs: 0, resetRecovery: true)
+        let forward = direction > 0
+        guard forward ? hasMoreAlbumQueuePages : hasPreviousAlbumQueuePages else {
+            player.endBackgroundTransition()
+            if !forward { startTrack(queueAll[0], resumePositionMs: 0) }
+            else if !automatic { showToast("已经是待播列表最后一集") }
+            return
+        }
+        cancelPlaybackRequest()
+        let seq = playSeq
+        let anchor = queueAll[base].id
+        let albumId = queueAlbumId
+        let position = forward ? lastLoadedOfficialPosition + 1 : firstLoadedOfficialPosition - 1
+        let page = (position - 1) / XmlyIdentifiers.albumPageSize + 1
+        playbackResolving = true
+        playbackTask = Task {
+            if forward { await queueExpandTask?.value }
+            guard seq == playSeq else { return }
+            do {
+                if !queueAll.contains(where: { $0.officialPosition == position }) {
+                    let client = try container.client(container.activeAccount)
+                    let result = try await client.album(albumId: albumId, page: page)
+                    guard seq == playSeq else { return }
+                    queueAlbumTotal = result.total
+                    mergeAlbumTracksIntoQueue(result.tracks)
+                }
+                guard let index = queueAll.firstIndex(where: { $0.id == anchor }),
+                      queueAll.indices.contains(index + direction),
+                      queueAll[index + direction].officialPosition == position else {
+                    throw XmlyError("queue_gap", "未找到相邻剧集，请稍后重试")
+                }
+                startTrack(queueAll[index + direction], resumePositionMs: 0)
+            } catch {
+                guard seq == playSeq else { return }
+                playbackResolving = false
+                player.endBackgroundTransition()
+                showToast(error.localizedDescription)
+            }
+        }
     }
 
     public func seekTo(positionMs: Int64) {
-        player.seekTo(positionMs: positionMs)
+        guard playingTrack != nil else { return }
+        if player.hasMedia() {
+            player.seekTo(positionMs: positionMs)
+        } else {
+            progress.positionMs = max(0, progress.durationMs > 0 ? min(positionMs, progress.durationMs) : positionMs)
+        }
+        saveCurrentSession()
     }
 
     public func skipBy(deltaMs: Int64) {
-        player.skipBy(deltaMs: deltaMs)
+        seekTo(positionMs: progress.positionMs + deltaMs)
     }
 
     public func setSpeed(_ speed: Float) {
@@ -1615,11 +1807,15 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func cancelSleepTimer() {
+        clearSleepTimer()
+        showToast("已关闭定时关闭")
+    }
+
+    private func clearSleepTimer() {
         sleepDeadline = nil
         sleepRemainingTracks = 0
         sleepSelectedMinutes = 0
         progress.sleepRemainingSeconds = 0
-        showToast("已关闭定时关闭")
     }
 
     public func setDanmakuEnabled(_ enabled: Bool) {
@@ -1628,18 +1824,19 @@ public final class MainViewModel: ObservableObject {
     }
 
     private func saveCurrentSession() {
-        guard let track = playingTrack else { return }
+        guard let track = playingTrack, player.currentMediaId == nil || player.currentMediaId == track.id else { return }
         container.savePlaySession(PlaySession(
             track: track,
             queue: queueAll.isEmpty ? [track] : queueAll,
             index: queueIndex,
             positionMs: progress.positionMs,
-            quality: playingQuality
+            quality: playingQuality,
+            isAlbumQueue: !queueAlbumId.isEmpty
         ))
     }
 
     private func syncProgress(force: Bool) {
-        guard let track = playingTrack else { return }
+        guard let track = playingTrack, player.currentMediaId == track.id else { return }
         let sec = Double(progress.positionMs) / 1000.0
         guard sec >= 1 || force else { return }
         lastSyncAt = Date()
@@ -1650,8 +1847,9 @@ public final class MainViewModel: ObservableObject {
         guard signedIn, !track.albumKey.isEmpty else { return }
         let startMs = trackStartedAtMs > 0 ? trackStartedAtMs : ServerClock.shared.now()
         let endMs = max(startMs, ServerClock.shared.now())
+        let account = container.activeAccount
         Task.detached(priority: .utility) { [container] in
-            guard let client = try? container.client(container.activeAccount) else { return }
+            guard let client = try? container.client(account) else { return }
             try? await XmlyHistory(client: client).sync(
                 track: track,
                 positionSeconds: sec,
@@ -1966,6 +2164,11 @@ public final class MainViewModel: ObservableObject {
     public func refreshAccounts() {
         accounts = container.accounts()
         signedIn = container.activeAccount != nil && !accounts.isEmpty
+        if claimAccount != container.activeAccount {
+            lastClaimCheck = nil
+            if container.activeAccount == nil { claimAccount = nil }
+            if autoClaimTask != nil { requestAutoClaim() }
+        }
     }
 
     public func signInWithCookie(_ raw: String) async throws {
@@ -2107,14 +2310,22 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func resumeRewards(identity: String) {
+        guard accounts.contains(where: { $0.identity == identity && $0.paused }) else { return }
         container.resumeRewards(identity: identity)
         refreshAccounts()
         showToast("已恢复自动领听时")
+        if identity == container.activeAccount && claimPass == nil { requestAutoClaim(force: true) }
     }
 
     public func setAutoClaim(_ enabled: Bool) {
+        guard enabled != autoClaim else { return }
         autoClaim = enabled
         container.setAutoClaim(enabled)
+        if enabled {
+            if claimPass == nil || claimAccount != container.activeAccount { requestAutoClaim(force: true) }
+        } else {
+            claimRequested = false
+        }
     }
 
     public func loadRewardDiagnostics(identity: String) async {

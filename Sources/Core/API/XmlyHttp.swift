@@ -14,6 +14,7 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
 
 public final class XmlyHttp {
     public static let searchOrigin = "https://www.ximalaya.com"
+    public static let liteUserAgent = "ting_3.4.10.3(Android,30)"
     public static let maxResponseBytes = 2 * 1024 * 1024
     private static let maxAttempts = 3
 
@@ -266,6 +267,11 @@ public final class XmlyHttp {
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("close", forHTTPHeaderField: "Connection")
+        let hasCustomUA = headers.keys.contains { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }
+        if !hasCustomUA && origin != searchOrigin {
+            // 避免 iOS URLSession 默认发送 "XMPro/... CFNetwork/... Darwin/..." 与极速版 Android 协议指纹冲突
+            req.setValue(Self.liteUserAgent, forHTTPHeaderField: "User-Agent")
+        }
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)
         }
@@ -346,20 +352,32 @@ public final class XmlyHttp {
             code = "0"
         }
         if code != expected {
+            let serverMsg = [
+                payload["msg"] as? String,
+                payload["message"] as? String,
+                (payload["data"] as? [String: Any])?["msg"] as? String,
+            ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            if let serverMsg, let delay = XmlyRewards.rateLimitDelay(from: serverMsg) {
+                lock.lock()
+                cooldowns[origin] = Date().addingTimeInterval(min(delay, 30))
+                lock.unlock()
+                throw XmlyError("rate_limited", serverMsg, retryAfter: delay, definitive: true)
+            }
             if code == "429" {
                 lock.lock()
                 cooldowns[origin] = Date().addingTimeInterval(30)
                 lock.unlock()
-                throw XmlyError("rate_limited", "请求过于频繁，请稍后重试", retryAfter: 30, definitive: true)
+                throw XmlyError("rate_limited", serverMsg ?? "请求过于频繁，请稍后重试", retryAfter: 30, definitive: true)
             }
             if code == "401" {
                 throw XmlyError("login_expired", "登录信息已失效，请重新登录", definitive: true)
             }
             if ["5", "403", "726"].contains(code) {
-                throw XmlyError("permission_denied", "未获得本次请求的完整权限，请检查账号、听时和版权限制", definitive: true)
+                throw XmlyError("permission_denied", serverMsg ?? "未获得本次请求的完整权限，请检查账号、听时和版权限制", definitive: true)
             }
             if code == "4" || code == "-4" {
-                throw XmlyError("rejected", "喜马拉雅拒绝了请求（ret=\(code)）：听时额度或设备状态异常，请到官方 App 核对后再试", definitive: true)
+                let detail = serverMsg.map { "：\($0)" } ?? "：听时额度或设备状态异常，请到官方 App 核对后再试"
+                throw XmlyError("quota_rejected", "喜马拉雅拒绝了请求（ret=\(code)）\(detail)", definitive: true)
             }
             if code == "-400" {
                 throw XmlyError("bad_timestamp", "请求校验失败（设备时间与服务端偏差过大），请校准时间后重试", definitive: true)
@@ -368,7 +386,7 @@ public final class XmlyHttp {
                 if readOnly { throw RetryableError() }
                 throw XmlyError("uncertain", "请求结果未知，请核对后重试")
             }
-            throw XmlyError("rejected", "喜马拉雅拒绝了请求（ret=\(code)）", definitive: true)
+            throw XmlyError("rejected", serverMsg ?? "喜马拉雅拒绝了请求（ret=\(code)）", definitive: true)
         }
         return payload
     }

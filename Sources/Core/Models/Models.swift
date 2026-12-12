@@ -149,6 +149,11 @@ public struct Quota: Codable, Equatable {
     public let newDevice: Bool
     public let checkedAtMs: Int64
 
+    /// 单日有效展示听时上限为 24 小时（86400 秒），避免 UI 显示超过 24 小时。
+    public var effectiveDisplaySeconds: Int {
+        min(remainingSeconds, XmlyIdentifiers.maxUsageSeconds)
+    }
+
     public init(remainingSeconds: Int, newDevice: Bool, checkedAtMs: Int64) {
         self.remainingSeconds = max(0, remainingSeconds)
         self.newDevice = newDevice

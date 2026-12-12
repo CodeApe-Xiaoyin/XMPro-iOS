@@ -11,6 +11,8 @@ public final class AppContainer {
     public let credentials: SecureCredentials
     public let http: XmlyHttp
     public private(set) var downloads: DownloadManager!
+    @MainActor private var claiming = false
+    @MainActor private var retryClaimAfterByAccount: [String: Date] = [:]
 
     private let defaults: UserDefaults
     private let activeAccountKey = "xmpro.activeAccount"
@@ -45,7 +47,15 @@ public final class AppContainer {
             audioDirectory: baseDir.appendingPathComponent("audio", isDirectory: true),
             resolveTrack: { [weak self] track, quality in
                 guard let self else { throw XmlyError("closed", "应用未就绪") }
-                return try await self.client(self.activeAccount).resolve(number: track.number, quality: quality)
+                let identity = self.activeAccount
+                do {
+                    return try await self.client(identity).resolve(number: track.number, quality: quality, knownPaid: track.isPaid)
+                } catch let error as XmlyError {
+                    if error.code == "rate_limited", let identity {
+                        self.recordRateLimit(identity: identity, retryAfter: error.retryAfter ?? 3600)
+                    }
+                    throw error
+                }
             },
             qualityProvider: { [weak self] in
                 self?.playbackQuality() ?? "auto"
@@ -124,6 +134,7 @@ public final class AppContainer {
             record["deviceHint"] = self.hint(parsed.deviceId)
             if let quota {
                 record["quota"] = quota.toDictionary()
+                record["rewardCheckedDay"] = XmlyRewards.beijingDayKey(ms: quota.checkedAtMs)
                 record.removeValue(forKey: "quotaError")
             } else {
                 record.removeValue(forKey: "quota")
@@ -148,6 +159,7 @@ public final class AppContainer {
         guard let records = state["accounts"] as? [String: Any] else { return [] }
         let primary = (state["primaryAccountId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let active = activeAccount
+        let today = XmlyRewards.beijingDayKey(ms: ServerClock.shared.now())
         var list: [AccountSummary] = []
         for (identity, rawRecord) in records {
             guard credentials.load(identity) != nil,
@@ -156,6 +168,8 @@ public final class AppContainer {
             let nick = localName.isEmpty ? ((record["nickname"] as? String) ?? "") : localName
             let quotaDict = record["quota"] as? [String: Any]
             let balance = quotaDict.flatMap { Quota.fromDictionary($0) }
+            let cooldownUntilMs = (record["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
+            let cappedToday = (record["rewardCappedDay"] as? String) == today
             list.append(AccountSummary(
                 identity: identity,
                 uid: (record["uid"] as? String) ?? "",
@@ -170,7 +184,9 @@ public final class AppContainer {
                 mobile: (record["mobile"] as? String) ?? "",
                 followers: (record["followers"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil },
                 following: (record["following"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil },
-                subscriptionCount: (record["subscriptionCount"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil }
+                subscriptionCount: (record["subscriptionCount"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil },
+                rewardCooldownUntilMs: cooldownUntilMs,
+                rewardCappedToday: cappedToday
             ))
         }
         return list.sorted { a, b in
@@ -211,6 +227,7 @@ public final class AppContainer {
 
     public func signOut(identity: String?) {
         guard let identity else { return }
+        XmlyClient.invalidateQuotaCache(for: identity)
         credentials.remove(identity)
         if activeAccount == identity { activeAccount = nil }
         try? store.transaction { state in
@@ -271,10 +288,12 @@ public final class AppContainer {
 
     public func refreshQuota(identity: String) async throws -> Quota {
         let quota = try await client(identity).quota(identity: identity)
+        let today = XmlyRewards.beijingDayKey(ms: quota.checkedAtMs)
         try? store.transaction { state in
             var accounts = (state["accounts"] as? [String: Any]) ?? [:]
             guard var record = accounts[identity] as? [String: Any] else { return }
             record["quota"] = quota.toDictionary()
+            record["rewardCheckedDay"] = today
             record.removeValue(forKey: "quotaError")
             accounts[identity] = record
             state["accounts"] = accounts
@@ -282,62 +301,258 @@ public final class AppContainer {
         return quota
     }
 
-    public func claimOnce(identity: String) async throws -> Quota {
+    /// 当播放解析已从服务端拿到最新 0 听时状态时，同步落盘余额，避免设置页继续显示过期数值。
+    public func markQuotaExhausted(identity: String, nowMs: Int64 = ServerClock.shared.now()) {
+        let zero = Quota(remainingSeconds: 0, newDevice: false, checkedAtMs: nowMs)
+        let today = XmlyRewards.beijingDayKey(ms: nowMs)
+        updateAccountRecord(identity) { record in
+            record["quota"] = zero.toDictionary()
+            record["rewardCheckedDay"] = today
+            record.removeValue(forKey: "quotaError")
+        }
+    }
+
+    private func accountRecord(_ identity: String) -> [String: Any]? {
+        (store.state()["accounts"] as? [String: Any])?[identity] as? [String: Any]
+    }
+
+    private func updateAccountRecord(
+        _ identity: String,
+        immediateDiskFlush: Bool = false,
+        _ mutate: (inout [String: Any]) -> Void
+    ) {
+        try? store.transaction(immediateDiskFlush: immediateDiskFlush) { state in
+            var accounts = (state["accounts"] as? [String: Any]) ?? [:]
+            guard var record = accounts[identity] as? [String: Any] else { return }
+            mutate(&record)
+            accounts[identity] = record
+            state["accounts"] = accounts
+        }
+    }
+
+    /// 持久化记录服务端下发的风控/频繁操作冷却时间，冷却期内彻底拦截所有领取请求，到期后自动恢复。
+    public func recordRateLimit(identity: String, retryAfter: TimeInterval, nowMs: Int64 = ServerClock.shared.now()) {
+        let clampedDelay = max(retryAfter, 30 * 60)
+        let untilMs = nowMs + Int64(clampedDelay * 1000)
+        updateAccountRecord(identity, immediateDiskFlush: true) { record in
+            let existing = (record["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
+            record["rewardCooldownUntilMs"] = max(existing, untilMs)
+        }
+    }
+
+    /// 判断当前是否应当发起自动听时检查/领取（严格按北京时间跨日与低水位控制，避免高频请求）。
+    public func shouldRunAutoClaim(
+        identity: String,
+        nowMs: Int64 = ServerClock.shared.now(),
+        forceSameDay: Bool = false
+    ) -> Bool {
+        guard autoClaim(), activeAccount == identity,
+              let record = accountRecord(identity),
+              record["rewardPaused"] as? Bool != true else {
+            return false
+        }
+        let cooldownUntilMs = (record["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
+        if nowMs < cooldownUntilMs {
+            return false
+        }
+        let today = XmlyRewards.beijingDayKey(ms: nowMs)
+        if !forceSameDay && (record["rewardCappedDay"] as? String) == today {
+            return false
+        }
+        let checkedDay = (record["rewardCheckedDay"] as? String) ?? ""
+        let lastAttemptAtMs = (record["rewardLastAttemptAtMs"] as? NSNumber)?.int64Value ?? 0
+        if checkedDay != today {
+            // 跨零点进入新的一天（或从未核验）：仅保留 60 秒防并发抖动
+            return forceSameDay || (nowMs - lastAttemptAtMs >= 60_000)
+        }
+        if let quotaDict = record["quota"] as? [String: Any],
+           let balance = Quota.fromDictionary(quotaDict),
+           balance.remainingSeconds >= XmlyRewards.autoClaimLowWaterSeconds {
+            // 当日已核验且余额充足（≥ 4 小时），完全不再发福利请求
+            return false
+        }
+        return forceSameDay || (nowMs - lastAttemptAtMs >= XmlyRewards.minSameDayAttemptIntervalMs)
+    }
+
+    private func formatCooldownMessage(remainingSeconds: TimeInterval) -> String {
+        let secs = max(60, Int(ceil(remainingSeconds)))
+        if secs >= 3600 {
+            let hours = (secs + 1800) / 3600
+            return "账号处于风控冷却中，请约 \(hours) 小时后再试"
+        }
+        let mins = max(1, (secs + 59) / 60)
+        return "请求过于频繁，请 \(mins) 分钟后再试"
+    }
+
+    private func submitReward(
+        _ rewards: XmlyRewards,
+        identity: String,
+        today: String,
+        nowMs: Int64
+    ) async throws {
         do {
-            let c = try client(identity)
-            let rewards = XmlyRewards(client: c)
             _ = try await rewards.claim()
-            let quota = try await c.quota(identity: identity)
-            try? store.transaction { state in
-                var accounts = (state["accounts"] as? [String: Any]) ?? [:]
-                guard var record = accounts[identity] as? [String: Any] else { return }
-                record["quota"] = quota.toDictionary()
-                accounts[identity] = record
-                state["accounts"] = accounts
-            }
-            return quota
-        } catch {
-            let definitive = (error as? XmlyError)?.definitive == true
-            if !definitive {
-                try? store.transaction { state in
-                    var accounts = (state["accounts"] as? [String: Any]) ?? [:]
-                    guard var record = accounts[identity] as? [String: Any] else { return }
-                    record["rewardPaused"] = true
-                    accounts[identity] = record
-                    state["accounts"] = accounts
+        } catch let error as XmlyError {
+            if error.code == "rate_limited" {
+                let delay = max(error.retryAfter ?? 1800, 1800)
+                recordRateLimit(identity: identity, retryAfter: delay, nowMs: nowMs)
+            } else if error.code == "reward_rejected" {
+                // 服务端明确拒绝（如今日已达上限）：锁定到次日北京时间 00:00 再试，不永久暂停
+                updateAccountRecord(identity, immediateDiskFlush: true) { record in
+                    record["rewardCappedDay"] = today
                 }
+            } else if !error.definitive {
+                updateAccountRecord(identity, immediateDiskFlush: true) { record in
+                    record["rewardPaused"] = true
+                }
+            }
+            throw error
+        } catch {
+            updateAccountRecord(identity, immediateDiskFlush: true) { record in
+                record["rewardPaused"] = true
             }
             throw error
         }
     }
 
+    @MainActor
+    public func claimOnce(identity: String) async throws -> Quota {
+        try await claimRewards(identity: identity, automatic: false, forceSameDay: true)
+    }
+
     public func resumeRewards(identity: String) {
-        try? store.transaction { state in
-            var accounts = (state["accounts"] as? [String: Any]) ?? [:]
-            guard var record = accounts[identity] as? [String: Any] else { return }
+        let nowMs = ServerClock.shared.now()
+        updateAccountRecord(identity, immediateDiskFlush: true) { record in
             record["rewardPaused"] = false
-            accounts[identity] = record
-            state["accounts"] = accounts
+            record.removeValue(forKey: "rewardCappedDay")
+            let cooldownUntilMs = (record["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
+            if cooldownUntilMs <= nowMs {
+                record.removeValue(forKey: "rewardCooldownUntilMs")
+            }
         }
     }
 
-    public func refreshRewards(identity: String) async throws -> Quota {
-        let c = try client(identity)
-        let rewards = XmlyRewards(client: c)
-        let quota = try await rewards.refresh(enabled: autoClaim()) {
-            try await c.quota(identity: identity)
+    @MainActor
+    public func refreshRewards(identity: String, forceSameDay: Bool = false) async throws -> Quota {
+        try await claimRewards(identity: identity, automatic: true, forceSameDay: forceSameDay)
+    }
+
+    /// 播放 VIP 声音遇到听时不足或跨零点授权失效时，按需静默补领 1 次（每天最多触发 1 次）。
+    @MainActor
+    public func claimForPlaybackIfNeeded(identity: String) async throws -> Quota? {
+        guard !claiming, autoClaim(), activeAccount == identity,
+              let record = accountRecord(identity),
+              record["rewardPaused"] as? Bool != true else {
+            return nil
         }
-        try? store.transaction { state in
-            var accounts = (state["accounts"] as? [String: Any]) ?? [:]
-            guard var record = accounts[identity] as? [String: Any] else { return }
-            record["quota"] = quota.toDictionary()
-            if !rewards.lastError.isEmpty {
-                record["rewardPaused"] = true
+        let nowMs = ServerClock.shared.now()
+        let cooldownUntilMs = (record["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
+        if nowMs < cooldownUntilMs { return nil }
+        if let until = retryClaimAfterByAccount[identity], until > Date() { return nil }
+        let today = XmlyRewards.beijingDayKey(ms: nowMs)
+        if (record["rewardCappedDay"] as? String) == today { return nil }
+        if (record["rewardClaimedDay"] as? String) == today { return nil }
+
+        claiming = true
+        defer { claiming = false }
+        updateAccountRecord(identity) { rec in
+            rec["rewardLastAttemptAtMs"] = nowMs
+        }
+        let apiClient = try client(identity)
+        let rewards = XmlyRewards(client: apiClient)
+        do {
+            try await submitReward(rewards, identity: identity, today: today, nowMs: nowMs)
+            updateAccountRecord(identity, immediateDiskFlush: true) { rec in
+                rec["rewardClaimedDay"] = today
+                rec["rewardCheckedDay"] = today
+                rec.removeValue(forKey: "rewardCappedDay")
+                rec["rewardPaused"] = false
             }
-            accounts[identity] = record
-            state["accounts"] = accounts
+            apiClient.invalidateQuotaCache()
+            return try await refreshQuota(identity: identity)
+        } catch let error as XmlyError {
+            if let delay = error.retryAfter {
+                retryClaimAfterByAccount[identity] = Date().addingTimeInterval(delay)
+            }
+            throw error
         }
-        return quota
+    }
+
+    @MainActor
+    private func claimRewards(identity: String, automatic: Bool, forceSameDay: Bool) async throws -> Quota {
+        guard !claiming else { throw XmlyError("busy", "正在领取听时，请稍后再试") }
+        let nowMs = ServerClock.shared.now()
+        let today = XmlyRewards.beijingDayKey(ms: nowMs)
+        let record = accountRecord(identity)
+
+        let cooldownUntilMs = (record?["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
+        if nowMs < cooldownUntilMs {
+            let remaining = Double(cooldownUntilMs - nowMs) / 1000.0
+            throw XmlyError("rate_limited", formatCooldownMessage(remainingSeconds: remaining), retryAfter: remaining, definitive: true)
+        }
+        if let until = retryClaimAfterByAccount[identity], until > Date() {
+            let remaining = until.timeIntervalSinceNow
+            throw XmlyError("rate_limited", formatCooldownMessage(remainingSeconds: remaining), retryAfter: remaining, definitive: true)
+        }
+        if automatic {
+            guard autoClaim(), activeAccount == identity,
+                  record?["rewardPaused"] as? Bool != true else {
+                throw XmlyError("claim_paused", "自动领取已暂停", definitive: true)
+            }
+            if !shouldRunAutoClaim(identity: identity, nowMs: nowMs, forceSameDay: forceSameDay) {
+                if let quotaDict = record?["quota"] as? [String: Any],
+                   let cached = Quota.fromDictionary(quotaDict) {
+                    return cached
+                }
+                throw XmlyError("claim_skipped", "今日听时已核验，暂无需重复领取", definitive: true)
+            }
+        }
+
+        claiming = true
+        defer { claiming = false }
+        updateAccountRecord(identity) { rec in
+            rec["rewardLastAttemptAtMs"] = nowMs
+        }
+        let apiClient = try client(identity)
+        let rewards = XmlyRewards(client: apiClient)
+        do {
+            if !automatic {
+                let current = try await refreshQuota(identity: identity)
+                let claimedToday = (accountRecord(identity)?["rewardClaimedDay"] as? String) == today
+                if current.remainingSeconds >= XmlyRewards.maxDailyBalanceSeconds && claimedToday {
+                    throw XmlyError("already_full", "今日听时已达 24 小时上限，无需重复叠加", definitive: true)
+                }
+                try await submitReward(rewards, identity: identity, today: today, nowMs: nowMs)
+                updateAccountRecord(identity, immediateDiskFlush: true) { rec in
+                    rec["rewardClaimedDay"] = today
+                    rec["rewardCheckedDay"] = today
+                    rec["rewardPaused"] = false
+                    rec.removeValue(forKey: "rewardCappedDay")
+                }
+                apiClient.invalidateQuotaCache()
+                return try await refreshQuota(identity: identity)
+            }
+            return try await XmlyRewards.runPass(isEnabled: {
+                self.autoClaim() && self.activeAccount == identity
+            }, quota: {
+                try await self.refreshQuota(identity: identity)
+            }, submit: {
+                try await self.submitReward(rewards, identity: identity, today: today, nowMs: nowMs)
+            }, onClaimSucceeded: {
+                self.updateAccountRecord(identity, immediateDiskFlush: true) { rec in
+                    rec["rewardClaimedDay"] = today
+                    rec["rewardCheckedDay"] = today
+                    rec.removeValue(forKey: "rewardCappedDay")
+                    rec["rewardPaused"] = false
+                }
+                apiClient.invalidateQuotaCache()
+            })
+        } catch let error as XmlyError {
+            if let delay = error.retryAfter {
+                retryClaimAfterByAccount[identity] = Date().addingTimeInterval(delay)
+            }
+            throw error
+        }
     }
 
     // MARK: - Bookmarks, Positions & PlaySession
@@ -574,8 +789,11 @@ public final class AppContainer {
     public func saveCredentials(_ value: Credentials) { credentials.save(value) }
 
     public func replaceState(_ next: [String: Any]) throws {
-        try store.transaction { current in
+        try AppStorage.validate(next)
+        try store.transaction(immediateDiskFlush: true) { current in
+            let localDownloads = current["downloads"]
             current = next
+            current["downloads"] = localDownloads
         }
         loadActiveAccount()
     }

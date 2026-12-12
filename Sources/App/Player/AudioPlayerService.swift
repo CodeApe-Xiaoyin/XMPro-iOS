@@ -29,6 +29,9 @@ public final class AudioPlayerService: NSObject, ObservableObject {
     private var desiredSpeed: Float = 1.0
     private var desiredVolume: Float = 1.0
     private var pendingSeekMs: Int64 = 0
+    private var seeking = false
+    public private(set) var wantsPlayback = false
+    private var interrupted = false
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var lastNowPlayingSyncTime: CFTimeInterval = 0
     private var isInBackground: Bool = false
@@ -78,10 +81,12 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
-            if self.player.currentItem != nil {
-                self.resume()
-            } else {
-                self.onRemoteToggle?()
+            DispatchQueue.main.async {
+                if self.player.currentItem != nil {
+                    self.resume()
+                } else {
+                    self.onRemoteToggle?()
+                }
             }
             return .success
         }
@@ -89,32 +94,32 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
-            self.pause()
+            DispatchQueue.main.async { self.pause() }
             return .success
         }
 
         center.togglePlayPauseCommand.isEnabled = true
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
-            if self.player.currentItem != nil {
-                self.toggle()
-            } else {
-                self.onRemoteToggle?()
-            }
+            self.onRemoteToggle?()
             return .success
         }
 
         center.nextTrackCommand.isEnabled = true
         center.nextTrackCommand.addTarget { [weak self] _ in
-            self?.beginBackgroundTransition()
-            self?.onRemoteNext?()
+            DispatchQueue.main.async {
+                self?.beginBackgroundTransition()
+                self?.onRemoteNext?()
+            }
             return .success
         }
 
         center.previousTrackCommand.isEnabled = true
         center.previousTrackCommand.addTarget { [weak self] _ in
-            self?.beginBackgroundTransition()
-            self?.onRemotePrevious?()
+            DispatchQueue.main.async {
+                self?.beginBackgroundTransition()
+                self?.onRemotePrevious?()
+            }
             return .success
         }
 
@@ -122,7 +127,7 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         center.skipForwardCommand.preferredIntervals = [30]
         center.skipForwardCommand.addTarget { [weak self] event in
             let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 30
-            self?.skipBy(deltaMs: Int64(interval * 1000))
+            DispatchQueue.main.async { self?.skipBy(deltaMs: Int64(interval * 1000)) }
             return .success
         }
 
@@ -130,7 +135,7 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         center.skipBackwardCommand.preferredIntervals = [10]
         center.skipBackwardCommand.addTarget { [weak self] event in
             let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
-            self?.skipBy(deltaMs: -Int64(interval * 1000))
+            DispatchQueue.main.async { self?.skipBy(deltaMs: -Int64(interval * 1000)) }
             return .success
         }
 
@@ -139,7 +144,8 @@ public final class AudioPlayerService: NSObject, ObservableObject {
             guard let self, let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
                 return .commandFailed
             }
-            self.seekTo(positionMs: Int64(posEvent.positionTime * 1000))
+            let positionMs = Int64(posEvent.positionTime * 1000)
+            DispatchQueue.main.async { self.seekTo(positionMs: positionMs) }
             return .success
         }
     }
@@ -148,6 +154,8 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         let interval = CMTime(seconds: 0.5, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self else { return }
+            guard self.player.currentItem != nil, self.pendingSeekMs == 0, !self.seeking,
+                  self.wantsPlayback, !self.interrupted else { return }
             if time.isNumeric && time.seconds.isFinite {
                 let nextMs = max(0, Int64(time.seconds * 1000))
                 if abs(nextMs - self.positionMs) >= 250 {
@@ -239,12 +247,14 @@ public final class AudioPlayerService: NSObject, ObservableObject {
     ) {
         configureAudioSession()
         lastError = nil
+        wantsPlayback = true
         currentMediaId = mediaId
         currentTitle = title
         currentArtist = artist
         currentAlbum = album
         currentArtworkUrl = artworkUrl
         pendingSeekMs = max(0, startPositionMs)
+        seeking = false
         self.durationMs = max(0, durationMs)
         self.positionMs = max(0, startPositionMs)
 
@@ -263,7 +273,7 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         statusObserver?.invalidate()
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.player.currentItem === observedItem else { return }
                 switch observedItem.status {
                 case .readyToPlay:
                     let dur = observedItem.duration
@@ -271,13 +281,8 @@ public final class AudioPlayerService: NSObject, ObservableObject {
                         self.durationMs = Int64(dur.seconds * 1000)
                     }
                     if self.pendingSeekMs > 0 {
-                        let seekTarget = self.pendingSeekMs
-                        self.pendingSeekMs = 0
-                        let cm = CMTime(seconds: Double(seekTarget) / 1000.0, preferredTimescale: 600)
-                        self.player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-                            self.player.playImmediately(atRate: self.desiredSpeed)
-                        }
-                    } else {
+                        self.seekTo(positionMs: self.pendingSeekMs)
+                    } else if self.wantsPlayback && !self.interrupted {
                         self.player.playImmediately(atRate: self.desiredSpeed)
                     }
                     self.player.volume = self.desiredVolume
@@ -297,14 +302,14 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         player.automaticallyWaitsToMinimizeStalling = true
         player.replaceCurrentItem(with: item)
         player.volume = desiredVolume
-        player.playImmediately(atRate: desiredSpeed)
-        isPlaying = true
+        if pendingSeekMs == 0 && !interrupted { player.playImmediately(atRate: desiredSpeed) }
+        isPlaying = !interrupted
         updateNowPlayingInfo()
         loadArtworkIfNeeded(artworkUrl)
     }
 
     public func toggle() {
-        if isPlaying {
+        if wantsPlayback {
             pause()
         } else {
             resume()
@@ -312,6 +317,9 @@ public final class AudioPlayerService: NSObject, ObservableObject {
     }
 
     public func resume() {
+        guard player.currentItem != nil else { return }
+        wantsPlayback = true
+        guard !interrupted else { return }
         configureAudioSession()
         if let item = player.currentItem {
             let dur = item.duration.seconds
@@ -327,13 +335,23 @@ public final class AudioPlayerService: NSObject, ObservableObject {
     }
 
     public func pause() {
+        wantsPlayback = false
         player.pause()
+        if !seeking, pendingSeekMs == 0, player.currentItem?.status == .readyToPlay {
+            let seconds = player.currentTime().seconds
+            if seconds.isFinite && seconds >= 0 { positionMs = Int64(seconds * 1000) }
+        }
+        endBackgroundTransition()
         isPlaying = false
         updateNowPlayingInfo()
         onUserPause?()
     }
 
     public func stop() {
+        wantsPlayback = false
+        pendingSeekMs = 0
+        seeking = false
+        lastError = nil
         statusObserver?.invalidate()
         statusObserver = nil
         if let previous = player.currentItem {
@@ -354,9 +372,22 @@ public final class AudioPlayerService: NSObject, ObservableObject {
     public func seekTo(positionMs: Int64) {
         let clamped = max(0, durationMs > 0 ? min(positionMs, durationMs) : positionMs)
         self.positionMs = clamped
+        guard let item = player.currentItem, item.status == .readyToPlay else {
+            pendingSeekMs = clamped
+            return
+        }
+        pendingSeekMs = 0
+        seeking = true
         let cm = CMTime(seconds: Double(clamped) / 1000.0, preferredTimescale: 600)
-        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            self?.updateNowPlayingPlaybackProgress()
+        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            DispatchQueue.main.async {
+                guard let self, finished, self.player.currentItem === item else { return }
+                self.seeking = false
+                if self.wantsPlayback && !self.interrupted && self.player.rate == 0 {
+                    self.player.playImmediately(atRate: self.desiredSpeed)
+                }
+                self.updateNowPlayingPlaybackProgress()
+            }
         }
     }
 
@@ -366,7 +397,7 @@ public final class AudioPlayerService: NSObject, ObservableObject {
 
     public func setSpeed(_ speed: Float) {
         desiredSpeed = max(0.5, min(3.0, speed))
-        if isPlaying {
+        if isPlaying && wantsPlayback && !interrupted {
             player.rate = desiredSpeed
         }
         updateNowPlayingInfo()
@@ -383,6 +414,8 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         guard let endedItem = notification.object as? AVPlayerItem,
               endedItem === player.currentItem else { return }
         DispatchQueue.main.async {
+            guard endedItem === self.player.currentItem, self.wantsPlayback else { return }
+            self.wantsPlayback = false
             self.isPlaying = false
             self.beginBackgroundTransition()
             self.onTrackEnded?(self.currentMediaId)
@@ -394,6 +427,7 @@ public final class AudioPlayerService: NSObject, ObservableObject {
               failedItem === player.currentItem else { return }
         let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
         DispatchQueue.main.async {
+            guard failedItem === self.player.currentItem else { return }
             self.isPlaying = false
             self.lastError = (message: "播放中断：\(err?.localizedDescription ?? "网络异常")", positionMs: self.positionMs)
             self.endBackgroundTransition()
@@ -407,13 +441,17 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         DispatchQueue.main.async {
             switch type {
             case .began:
+                self.interrupted = true
                 self.player.pause()
                 self.isPlaying = false
                 self.updateNowPlayingInfo()
             case .ended:
-                if let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
+                self.interrupted = false
+                if self.wantsPlayback, let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
                    AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume) {
                     self.resume()
+                } else {
+                    self.pause()
                 }
             @unknown default:
                 break

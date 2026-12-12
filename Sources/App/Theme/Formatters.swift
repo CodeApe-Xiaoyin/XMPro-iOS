@@ -2,7 +2,8 @@ import Foundation
 
 public enum Formatters {
     public static func listeningTime(_ seconds: Int) -> String {
-        let mins = max(0, seconds) / 60
+        let capped = min(max(0, seconds), XmlyIdentifiers.maxUsageSeconds)
+        let mins = capped / 60
         let hours = mins / 60
         let rem = mins % 60
         if hours == 0 { return "\(rem) 分" }

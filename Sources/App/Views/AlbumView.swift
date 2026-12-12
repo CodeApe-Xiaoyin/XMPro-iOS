@@ -68,9 +68,9 @@ private final class AlbumDetailLoader: ObservableObject {
 
             let hist = await historyReq
             resume = hist.first(where: { $0.track.albumKey == albumId })
-                ?? vm.localPositions[albumId]?.first.map {
-                    HistoryRecord(track: $0.track, positionSeconds: $0.positionSeconds, updatedAt: $0.at)
-                }
+            if let local = vm.localPositions[albumId]?.max(by: { $0.at < $1.at }), local.at > (resume?.updatedAt ?? 0) {
+                resume = HistoryRecord(track: local.track, positionSeconds: local.positionSeconds, updatedAt: local.at)
+            }
         } catch {
             self.error = error.localizedDescription
         }

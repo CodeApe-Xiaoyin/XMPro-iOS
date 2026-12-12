@@ -108,7 +108,7 @@ public final class DownloadManager: ObservableObject {
     private let resolveTrack: (Track, String) async throws -> ResolvedAudio
     private let qualityProvider: () -> String
     private var pumpTask: Task<Void, Never>?
-    private var currentTask: Task<Void, Never>?
+    private var currentTask: Task<Bool, Never>?
 
     private let stateLock = NSLock()
     private var internalTasks: [DownloadTaskItem] = []
@@ -217,7 +217,8 @@ public final class DownloadManager: ObservableObject {
         guard let task, task.state == .done else { return nil }
         let url = URL(fileURLWithPath: task.path)
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let size = attrs[.size] as? NSNumber, size.int64Value > 0 {
+           let size = attrs[.size] as? NSNumber, size.int64Value > 0,
+           task.total <= 0 || size.int64Value == task.total {
             return url
         }
         return nil
@@ -254,12 +255,20 @@ public final class DownloadManager: ObservableObject {
                 self.pumpTask = nil
                 self.persist()
             }
+            var completedOne = false
             while true {
                 guard let next = self.nextQueued() else { break }
+                if completedOne {
+                    let pauseMs = UInt64.random(in: 1200...2000)
+                    try? await Task.sleep(nanoseconds: pauseMs * 1_000_000)
+                    if Task.isCancelled { break }
+                }
                 let job = Task { await self.download(task: next) }
                 self.currentTask = job
-                await job.value
+                let shouldStopQueue = await job.value
                 self.currentTask = nil
+                completedOne = true
+                if shouldStopQueue { break }
             }
         }
     }
@@ -270,7 +279,8 @@ public final class DownloadManager: ObservableObject {
         return internalTasks.first { $0.state == .queued }
     }
 
-    private func download(task: DownloadTaskItem) async {
+    /// 返回 `true` 表示触发风控/听时不足/登录失效，应立即停止后续队列，避免连续撞接口。
+    private func download(task: DownloadTaskItem) async -> Bool {
         update(id: task.id) {
             $0.state = .running
             $0.error = nil
@@ -278,12 +288,14 @@ public final class DownloadManager: ObservableObject {
         persist()
         var attempt = 0
         while true {
-            guard stateOf(id: task.id) == .running else { return }
+            guard stateOf(id: task.id) == .running else { return false }
             do {
                 let path = try await fetch(task: task)
-                if stateOf(id: task.id) != .running { return }
+                if stateOf(id: task.id) != .running { return false }
                 let length = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
+                guard length > 0 else { throw XmlyError("empty_audio", "下载文件为空") }
                 update(id: task.id) {
+                    guard $0.state == .running else { return }
                     $0.path = path
                     $0.state = .done
                     $0.received = length
@@ -291,21 +303,29 @@ public final class DownloadManager: ObservableObject {
                     $0.error = nil
                 }
                 persist()
-                return
+                return false
             } catch is CancellationError {
-                return
+                return false
             } catch {
+                guard !Task.isCancelled, stateOf(id: task.id) == .running else { return false }
+                let errCode = (error as? XmlyError)?.code ?? ""
                 let msg = error.localizedDescription
-                if msg.contains("HTTP 4") && attempt < 2 {
+                let isAbortingError = errCode == "rate_limited" ||
+                    errCode == "login_expired" ||
+                    errCode == "insufficient_quota" ||
+                    msg.contains("HTTP 429")
+                if !isAbortingError && msg.contains("HTTP 403") && attempt < 1 {
                     attempt += 1
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
                     continue
                 }
                 update(id: task.id) {
+                    guard $0.state == .running else { return }
                     $0.state = .failed
                     $0.error = msg.isEmpty ? "下载失败" : msg
                 }
                 persist()
-                return
+                return isAbortingError
             }
         }
     }
@@ -329,27 +349,41 @@ public final class DownloadManager: ObservableObject {
             request.setValue("bytes=\(existingSize)-", forHTTPHeaderField: "Range")
         }
 
-        let (asyncBytes, response) = try await URLSession.shared.bytes(for: request)
+        var (asyncBytes, response) = try await URLSession.shared.bytes(for: request)
+        try Task.checkCancellation()
+        if existingSize > 0, let http = response as? HTTPURLResponse, http.statusCode == 416 {
+            if http.value(forHTTPHeaderField: "Content-Range")?.lowercased() == "bytes */\(existingSize)" {
+                return file.path
+            }
+            request.setValue(nil, forHTTPHeaderField: "Range")
+            (asyncBytes, response) = try await URLSession.shared.bytes(for: request)
+            try Task.checkCancellation()
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw XmlyError("invalid_range", "无法验证断点，完整下载失败")
+            }
+        }
         guard let http = response as? HTTPURLResponse else {
             throw XmlyError("network", "网络响应无效")
         }
-        if http.statusCode == 416 {
-            return file.path
-        }
-        guard (200...299).contains(http.statusCode) else {
+        guard http.statusCode == 200 || http.statusCode == 206 else {
             throw XmlyError("http_error", "HTTP \(http.statusCode)")
         }
-        let contentLength = http.expectedContentLength
         let isPartial = http.statusCode == 206
         let startOffset: Int64 = isPartial ? existingSize : 0
-        let totalBytes: Int64 = contentLength > 0 ? contentLength + startOffset : 0
-        if totalBytes > 0 {
-            update(id: task.id) {
-                $0.total = totalBytes
-                $0.quality = resolved.actualQuality
+        var totalBytes = max(0, http.expectedContentLength)
+        if isPartial {
+            guard let range = http.value(forHTTPHeaderField: "Content-Range")?.lowercased(),
+                  let length = range.split(separator: "/").last.flatMap({ Int64($0) }), length > startOffset,
+                  range == "bytes \(startOffset)-\(length - 1)/\(length)",
+                  http.expectedContentLength < 0 || http.expectedContentLength == length - startOffset else {
+                throw XmlyError("invalid_range", "断点与音频长度不一致，请重新下载")
             }
-        } else {
-            update(id: task.id) { $0.quality = resolved.actualQuality }
+            totalBytes = length
+        }
+        update(id: task.id) {
+            $0.received = startOffset
+            $0.total = totalBytes
+            $0.quality = resolved.actualQuality
         }
 
         if !FileManager.default.fileExists(atPath: file.path) || !isPartial {
@@ -370,7 +404,7 @@ public final class DownloadManager: ObservableObject {
 
         for try await byte in asyncBytes {
             try Task.checkCancellation()
-            if stateOf(id: task.id) != .running { break }
+            if buffer.isEmpty && stateOf(id: task.id) != .running { throw CancellationError() }
             buffer.append(byte)
             if buffer.count >= 64 * 1024 {
                 try handle.write(contentsOf: buffer)
@@ -384,11 +418,15 @@ public final class DownloadManager: ObservableObject {
                 }
             }
         }
+        try Task.checkCancellation()
         if !buffer.isEmpty {
             try handle.write(contentsOf: buffer)
             written += Int64(buffer.count)
             let snapshot = written
             update(id: task.id) { $0.received = snapshot }
+        }
+        guard written > 0, totalBytes == 0 || written == totalBytes else {
+            throw XmlyError("incomplete_audio", "下载文件不完整")
         }
         try handle.synchronize()
         return file.path

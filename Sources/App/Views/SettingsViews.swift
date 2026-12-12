@@ -228,6 +228,24 @@ public struct SettingsRootView: View {
                             .font(.subheadline)
                             .foregroundStyle(palette.textSecondary)
                     }
+                    let nowMs = ServerClock.shared.now()
+                    if acc.rewardCooldownUntilMs > nowMs {
+                        let remSec = max(60, Int((acc.rewardCooldownUntilMs - nowMs) / 1000))
+                        let hint = remSec >= 3600
+                            ? "风控冷却中，约 \((remSec + 1800) / 3600) 小时后自动恢复"
+                            : "冷却中，约 \(max(1, (remSec + 59) / 60)) 分钟后自动恢复"
+                        Text(hint)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    } else if acc.paused {
+                        Text("自动领听时已暂停，请在账号管理中恢复")
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    } else if acc.rewardCappedToday {
+                        Text("今日已达领取上限，过 00:00 自动续领")
+                            .font(.caption2)
+                            .foregroundStyle(palette.textSecondary)
+                    }
                 }
                 Spacer()
                 Button {
@@ -425,7 +443,18 @@ public struct AccountSettingsView: View {
                         set: { vm.setAutoClaim($0) }
                     ))
                     Button("刷新听时余额") { vm.queryQuota(identity: acc.identity) }
-                    Button("手动领取一次") { vm.claimOnce(identity: acc.identity) }
+                    let nowMs = ServerClock.shared.now()
+                    if acc.rewardCooldownUntilMs > nowMs {
+                        let remSec = max(60, Int((acc.rewardCooldownUntilMs - nowMs) / 1000))
+                        let hint = remSec >= 3600
+                            ? "风控冷却中（约 \((remSec + 1800) / 3600) 小时后自动恢复）"
+                            : "冷却中（约 \(max(1, (remSec + 59) / 60)) 分钟后自动恢复）"
+                        Text(hint)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Button("手动领取一次") { vm.claimOnce(identity: acc.identity) }
+                    }
                     if acc.paused {
                         HStack {
                             Text("自动领取已暂停").foregroundStyle(.red)
@@ -929,9 +958,7 @@ public struct BackupSettingsView: View {
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                 do {
                     let data = try Data(contentsOf: url)
-                    let res = try BackupManager(container: vm.container).importData(data)
-                    vm.refreshAccounts()
-                    vm.refreshBookmarks()
+                    let res = try vm.restoreBackup(data)
                     vm.showToast("恢复成功（\(res.accounts) 个账号）")
                     Task { await vm.refreshListening() }
                 } catch {

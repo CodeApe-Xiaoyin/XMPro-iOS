@@ -3,6 +3,287 @@ import XCTest
 @testable import XMProCore
 
 final class XMProCoreTests: XCTestCase {
+    private func quota(_ seconds: Int) -> Quota {
+        Quota(remainingSeconds: seconds, newDevice: false, checkedAtMs: 1)
+    }
+
+    func testDisabledClaimDoesNotSubmit() async throws {
+        let result = try await XmlyRewards.runPass(isEnabled: { false }, quota: { self.quota(0) }) {
+            XCTFail("disabled")
+        }
+        XCTAssertEqual(result.remainingSeconds, 0)
+    }
+
+    func testClaimStopsWhenBalanceDoesNotGrow() async throws {
+        var count = 0
+        let result = try await XmlyRewards.runPass(isEnabled: { true }, quota: {
+            self.quota(count == 0 ? 100 : 700)
+        }, submit: { count += 1 })
+        XCTAssertEqual(result.remainingSeconds, 700)
+        XCTAssertEqual(count, 2)
+    }
+
+    func testClaimRechecksSwitchBeforeNextSubmission() async throws {
+        var count = 0
+        let result = try await XmlyRewards.runPass(isEnabled: { count == 0 }, quota: {
+            self.quota(count * 600)
+        }, submit: { count += 1 })
+        XCTAssertEqual(result.remainingSeconds, 600)
+        XCTAssertEqual(count, 1)
+    }
+
+    func testClaimNeverRetriesAnUnconfirmedSubmission() async {
+        for failure in [XmlyError("uncertain", "unknown"), XmlyError("reward_rejected", "limit", definitive: true)] {
+            var count = 0
+            do {
+                _ = try await XmlyRewards.runPass(isEnabled: { true }, quota: { self.quota(100) }) {
+                    count += 1
+                    throw failure
+                }
+                XCTFail("expected failure")
+            } catch { XCTAssertEqual(error as? XmlyError, failure) }
+            XCTAssertEqual(count, 1)
+        }
+    }
+
+    func testResumeKeepsAlbumOrdinalsAndWindow() throws {
+        let tracks = try (1...600).map { try Track(rawId: String($0), albumId: "3", officialPosition: $0) }
+        let session = PlaySession(track: tracks[400], queue: tracks, index: 400, positionMs: 23429, quality: "auto")
+        let saved = try XCTUnwrap(PlaySession.fromDictionary(session.toDictionary()))
+        XCTAssertEqual(saved.positionMs, 23429)
+        XCTAssertEqual(saved.queue[saved.index].officialPosition, 401)
+        XCTAssertEqual(saved.queue[saved.index - 1].officialPosition, 400)
+        XCTAssertEqual(saved.queue[saved.index + 1].officialPosition, 402)
+        XCTAssertEqual(saved.queue.count, 81)
+        XCTAssertTrue(saved.isAlbumQueue)
+    }
+
+    func testCustomQueueAndLegacySession() throws {
+        let tracks = try [1, 2].map { try Track(rawId: String($0), albumId: "3", orderNo: $0) }
+        let session = PlaySession(track: tracks[0], queue: tracks, index: 0, positionMs: 44000, quality: "auto", isAlbumQueue: false)
+        var data = session.toDictionary()
+        XCTAssertEqual(PlaySession.fromDictionary(data)?.isAlbumQueue, false)
+        data.removeValue(forKey: "is_album_queue")
+        XCTAssertEqual(PlaySession.fromDictionary(data)?.isAlbumQueue, true)
+    }
+
+    func testFlushNowAndRestoreSurviveImmediateReopen() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try AppStorage(directory: directory)
+        try store.transaction { $0["queue"] = ["index": 2] }
+        store.flushNow()
+        XCTAssertEqual(try AppStorage(directory: directory).state()["queue"] as? [String: Int], ["index": 2])
+        try store.transaction { $0["queue"] = ["index": 3] }
+        try store.transaction(immediateDiskFlush: true) { $0["queue"] = ["index": 9] }
+        XCTAssertThrowsError(try store.transaction(immediateDiskFlush: true) { $0["queue"] = 0 })
+        XCTAssertEqual(store.state()["queue"] as? [String: Int], ["index": 9])
+        XCTAssertEqual(try AppStorage(directory: directory).state()["queue"] as? [String: Int], ["index": 9])
+    }
+
+    func testCorruptFilePreservedAfterNextSave() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let original = Data("{invalid".utf8)
+        let file = directory.appendingPathComponent("state.json")
+        try original.write(to: file)
+        let store = try AppStorage(directory: directory)
+        store.flushNow()
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        try store.transaction { $0["queue"] = ["index": 7] }
+        store.flushNow()
+        let restored = try AppStorage(directory: directory)
+        XCTAssertEqual(restored.state()["queue"] as? [String: Int], ["index": 7])
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let preserved = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("state-corrupt-") })
+        XCTAssertEqual(try Data(contentsOf: preserved), original)
+    }
+
+    func testTruncatedDownloadIsNotSelectedForPlayback() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try AppStorage(directory: directory)
+        let file = directory.appendingPathComponent("42.m4a")
+        let track = try Track(rawId: "42")
+        let task = DownloadTaskItem(track: track, path: file.path, received: 8, total: 8, state: .done)
+        try store.transaction { $0["downloads"] = [task.toDictionary()] }
+        try Data("12345678".utf8).write(to: file)
+        let manager = DownloadManager(store: store, audioDirectory: directory, resolveTrack: { _, _ in
+            throw XmlyError("unexpected", "unexpected resolve")
+        }, qualityProvider: { "auto" })
+        XCTAssertEqual(manager.localFile(trackId: track.id), file)
+        try Data("1234".utf8).write(to: file)
+        XCTAssertNil(manager.localFile(trackId: track.id))
+        try Data().write(to: file)
+        XCTAssertNil(manager.localFile(trackId: track.id))
+    }
+
+    func testQuotaReadFailureStopsClaimBeforeSubmit() async {
+        do {
+            _ = try await XmlyRewards.runPass(isEnabled: { true }, quota: {
+                throw XmlyError("network", "offline")
+            }, submit: { XCTFail("unexpected submission") })
+            XCTFail("expected quota error")
+        } catch { XCTAssertEqual((error as? XmlyError)?.code, "network") }
+    }
+
+    func testAutoClaimSkipsWhenBalanceAlreadySufficientOrAt24hCap() async throws {
+        var submits = 0
+        let q1 = try await XmlyRewards.runPass(
+            isEnabled: { true },
+            quota: { Quota(remainingSeconds: XmlyRewards.autoClaimTargetSeconds, newDevice: false, checkedAtMs: 1_700_000_000_000) },
+            submit: { submits += 1 },
+            sleepBetweenClaims: {}
+        )
+        XCTAssertEqual(submits, 0)
+        XCTAssertEqual(q1.remainingSeconds, XmlyRewards.autoClaimTargetSeconds)
+
+        let q2 = try await XmlyRewards.runPass(
+            isEnabled: { true },
+            quota: { Quota(remainingSeconds: 25 * 3600, newDevice: false, checkedAtMs: 1_700_000_000_000) },
+            submit: { submits += 1 },
+            sleepBetweenClaims: {}
+        )
+        XCTAssertEqual(submits, 0)
+        XCTAssertEqual(q2.effectiveDisplaySeconds, 24 * 3600)
+    }
+
+    func testAutoClaimStopsAfterSingle24hGrantAndRespectsMaxRounds() async throws {
+        // Case 1: single claim grants 24h -> must stop immediately after 1 claim (no stacking to 25h+)
+        var balance = 0
+        var submits = 0
+        let res1 = try await XmlyRewards.runPass(
+            isEnabled: { true },
+            quota: { Quota(remainingSeconds: balance, newDevice: false, checkedAtMs: 1_700_000_000_000) },
+            submit: {
+                submits += 1
+                balance += 24 * 3600
+            },
+            sleepBetweenClaims: {}
+        )
+        XCTAssertEqual(submits, 1)
+        XCTAssertEqual(res1.remainingSeconds, 24 * 3600)
+
+        // Case 2: tiny incremental grants -> never exceeds maxAutoClaimsPerPass (3)
+        balance = 0
+        submits = 0
+        let res2 = try await XmlyRewards.runPass(
+            isEnabled: { true },
+            quota: { Quota(remainingSeconds: balance, newDevice: false, checkedAtMs: 1_700_000_000_000) },
+            submit: {
+                submits += 1
+                balance += 600
+            },
+            sleepBetweenClaims: {}
+        )
+        XCTAssertEqual(submits, XmlyRewards.maxAutoClaimsPerPass)
+        XCTAssertEqual(res2.remainingSeconds, 600 * XmlyRewards.maxAutoClaimsPerPass)
+    }
+
+    func testBeijingMidnightRolloverAndRateLimitDetection() {
+        // 2026-12-12 23:59:59 UTC+8 == 2026-12-12 15:59:59 UTC
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let beforeMidnight = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 15, minute: 59, second: 59))!
+        let afterMidnight = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 16, minute: 0, second: 25))!
+        let beforeMs = Int64(beforeMidnight.timeIntervalSince1970 * 1000)
+        let afterMs = Int64(afterMidnight.timeIntervalSince1970 * 1000)
+
+        XCTAssertEqual(XmlyRewards.beijingDayKey(ms: beforeMs), "2026-12-12")
+        XCTAssertEqual(XmlyRewards.beijingDayKey(ms: afterMs), "2026-12-13")
+        XCTAssertEqual(XmlyRewards.secondsPastBeijingMidnight(ms: afterMs), 25)
+
+        XCTAssertEqual(XmlyRewards.rateLimitDelay(from: "操作过于频繁，请24小时后再试"), 24 * 3600)
+        XCTAssertEqual(XmlyRewards.rateLimitDelay(from: "请求过于频繁，请稍后再试"), 3600)
+        XCTAssertNil(XmlyRewards.rateLimitDelay(from: "今日已达领取上限"))
+    }
+
+    func testContainerDailyCapAndMidnightUnlockAndCooldownPersistence() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xmpro-reward-policy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let defaultsSuite = "xmpro.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: defaultsSuite)!
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+
+        let container = AppContainer(directory: dir, defaults: defaults)
+        let cred = try Credentials(rawToken: "888888&secret", rawDeviceId: "android-dev-123456")
+        container.saveCredentials(cred)
+        container.activeAccount = cred.identity
+
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day1NoonMs = Int64(utcCal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 4, minute: 0, second: 0))!.timeIntervalSince1970 * 1000)
+        let day2JustPastMidnightMs = Int64(utcCal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 16, minute: 0, second: 30))!.timeIntervalSince1970 * 1000)
+        let day1Key = XmlyRewards.beijingDayKey(ms: day1NoonMs)
+
+        try container.store.transaction(immediateDiskFlush: true) { state in
+            state["accounts"] = [
+                cred.identity: [
+                    "uid": cred.uid,
+                    "deviceHint": "3456",
+                    "quota": Quota(remainingSeconds: 24 * 3600, newDevice: false, checkedAtMs: day1NoonMs).toDictionary(),
+                    "rewardCheckedDay": day1Key,
+                    "rewardCappedDay": day1Key,
+                    "rewardLastAttemptAtMs": day1NoonMs,
+                ]
+            ]
+        }
+
+        // Same day with 24h balance & capped -> MUST NOT auto-claim
+        XCTAssertFalse(container.shouldRunAutoClaim(identity: cred.identity, nowMs: day1NoonMs + 10 * 60 * 1000))
+
+        // After Beijing 00:00 (new day) -> MUST automatically unlock for new day check/claim!
+        XCTAssertTrue(container.shouldRunAutoClaim(identity: cred.identity, nowMs: day2JustPastMidnightMs))
+
+        // Record a 24h server rate-limit -> MUST block across container reload, and auto-recover once 24h elapses
+        container.recordRateLimit(identity: cred.identity, retryAfter: 24 * 3600, nowMs: day1NoonMs)
+        XCTAssertFalse(container.shouldRunAutoClaim(identity: cred.identity, nowMs: day2JustPastMidnightMs))
+
+        let reloaded = AppContainer(directory: dir, defaults: defaults)
+        XCTAssertFalse(reloaded.shouldRunAutoClaim(identity: cred.identity, nowMs: day2JustPastMidnightMs))
+        let summary = try XCTUnwrap(reloaded.accounts().first)
+        XCTAssertFalse(summary.paused)
+        XCTAssertEqual(summary.rewardCooldownUntilMs, day1NoonMs + 24 * 3600 * 1000)
+
+        // After 24h expires -> MUST auto-recover without requiring manual resume
+        let after24hMs = day1NoonMs + 24 * 3600 * 1000 + 1000
+        XCTAssertTrue(reloaded.shouldRunAutoClaim(identity: cred.identity, nowMs: after24hMs))
+    }
+
+    func testDownloadQueueStopsImmediatelyOnRateLimit() async throws {
+        actor CallCounter {
+            var count = 0
+            func increment() { count += 1 }
+            func value() -> Int { count }
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("xmpro-dl-rl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try AppStorage(directory: directory)
+        let t1 = try Track(rawId: "1001", title: "第1集")
+        let t2 = try Track(rawId: "1002", title: "第2集")
+        let t3 = try Track(rawId: "1003", title: "第3集")
+        let counter = CallCounter()
+        let manager = DownloadManager(store: store, audioDirectory: directory, resolveTrack: { _, _ in
+            await counter.increment()
+            throw XmlyError("rate_limited", "操作过于频繁，请24小时后再试", retryAfter: 24 * 3600, definitive: true)
+        }, qualityProvider: { "auto" })
+
+        manager.enqueue([t1, t2, t3])
+        // Wait briefly for the first task to fail and abort the pump
+        for _ in 0..<40 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            let failedCount = manager.tasks.filter { $0.state == .failed }.count
+            if failedCount >= 1 { break }
+        }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        let calls = await counter.value()
+        XCTAssertEqual(calls, 1, "Download queue must stop immediately after rate_limited instead of hammering remaining tracks")
+        XCTAssertEqual(manager.tasks.first(where: { $0.id == t1.id })?.state, .failed)
+        XCTAssertEqual(manager.tasks.first(where: { $0.id == t2.id })?.state, .queued)
+        XCTAssertEqual(manager.tasks.first(where: { $0.id == t3.id })?.state, .queued)
+    }
+
     func testPlayPayloadEncryptDecryptRoundTrip() throws {
         let json = #"{"trackId":123456,"bitRate":64000,"duration":301}"#
         let envelope = try XmlyCrypto.encrypt(json, key: XmlyCrypto.playKey)

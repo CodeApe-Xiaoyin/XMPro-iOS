@@ -12,8 +12,50 @@ public final class XmlyRewards {
         "isSecondPhaseCompleted",
         "sourceName",
     ]
-    private static let maxClaims = 64
+    /// 每日听时展示与领取的硬上限：1 天（24 小时 = 86400 秒），严禁超过 24 小时重复叠加。
+    public static let maxDailyBalanceSeconds = XmlyIdentifiers.maxUsageSeconds
+    /// 自动领取的低水位与目标水位：余额已有 4 小时以上时当天不再重复发起福利请求。
+    public static let autoClaimLowWaterSeconds = 4 * 60 * 60
+    public static let autoClaimTargetSeconds = 4 * 60 * 60
+    /// 单轮自动领取最多提交次数，避免短时间高频连击触发风控。
+    public static let maxAutoClaimsPerPass = 3
+    /// 同一天内两次自动领取尝试的最小间隔（30 分钟）。
+    public static let minSameDayAttemptIntervalMs: Int64 = 30 * 60 * 1000
+    /// 过零点后等待的随机/固定缓冲秒数，避开 00:00:00 整点洪峰。
+    public static let midnightJitterSeconds = 20
+
+    private static let beijingTimeZone = TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)!
     private static let uidRegex = try! NSRegularExpression(pattern: "^[1-9][0-9]*$")
+
+    /// 按北京时间（UTC+8）返回日期键（如 "2026-12-12"），用于与喜马拉雅服务端 00:00 重置对齐。
+    public static func beijingDayKey(ms: Int64) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = beijingTimeZone
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        let comps = cal.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
+    }
+
+    /// 返回当前时间戳距离当日北京时间 00:00 已过去多少秒。
+    public static func secondsPastBeijingMidnight(ms: Int64) -> Int {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = beijingTimeZone
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        let comps = cal.dateComponents([.hour, .minute, .second], from: date)
+        return (comps.hour ?? 0) * 3600 + (comps.minute ?? 0) * 60 + (comps.second ?? 0)
+    }
+
+    /// 识别喜马拉雅服务端返回的风控/频繁操作文案，并估算建议冷却秒数。
+    public static func rateLimitDelay(from message: String) -> TimeInterval? {
+        let normalized = message.replacingOccurrences(of: " ", with: "")
+        if normalized.contains("24小时") || normalized.contains("24h") || normalized.contains("一天后") {
+            return 24 * 60 * 60
+        }
+        if normalized.contains("频繁") || normalized.contains("风控") || normalized.contains("受限") {
+            return 60 * 60
+        }
+        return nil
+    }
 
     private let client: XmlyClient
     public private(set) var lastError: String = ""
@@ -44,7 +86,11 @@ public final class XmlyRewards {
                 data["message"] as? String,
                 response["msg"] as? String,
             ].compactMap { $0 }.first { !$0.isEmpty }
-            throw XmlyError("reward_rejected", candidates ?? "福利请求未成功，请在官方 App 检查", definitive: true)
+            let message = candidates ?? "福利请求未成功，请在官方 App 检查"
+            if let delay = Self.rateLimitDelay(from: message) {
+                throw XmlyError("rate_limited", message, retryAfter: delay, definitive: true)
+            }
+            throw XmlyError("reward_rejected", message, definitive: true)
         }
         return data
     }
@@ -89,25 +135,51 @@ public final class XmlyRewards {
         return ["data": try result(response)]
     }
 
-    public func refresh(enabled: Bool, quota: () async throws -> Quota) async throws -> Quota {
+    static func runPass(
+        isEnabled: () -> Bool,
+        quota: () async throws -> Quota,
+        submit: () async throws -> Void,
+        targetSeconds: Int = autoClaimTargetSeconds,
+        maxBalanceSeconds: Int = maxDailyBalanceSeconds,
+        maxRounds: Int = maxAutoClaimsPerPass,
+        onClaimSucceeded: (() -> Void)? = nil,
+        sleepBetweenClaims: (() async -> Void)? = nil
+    ) async throws -> Quota {
         var current = try await quota()
-        lastError = ""
-        if !enabled { return current }
-        for _ in 0..<Self.maxClaims {
-            let before = current.remainingSeconds
-            do {
-                _ = try await claim()
-                current = try await quota()
-            } catch let error as XmlyError {
-                lastError = error.message
-                break
-            } catch {
-                lastError = "领取听时未完成，请在官方 App 核对"
+        let effectiveTarget = max(0, min(targetSeconds, maxBalanceSeconds))
+        let rounds = max(0, maxRounds)
+        for round in 0..<rounds {
+            guard !Task.isCancelled, isEnabled() else { break }
+            if current.remainingSeconds >= effectiveTarget || current.remainingSeconds >= maxBalanceSeconds {
                 break
             }
+            if round > 0 {
+                if let sleepBetweenClaims {
+                    await sleepBetweenClaims()
+                } else {
+                    let jitterMs = UInt64.random(in: 2500...4500)
+                    try? await Task.sleep(nanoseconds: jitterMs * 1_000_000)
+                }
+                guard !Task.isCancelled, isEnabled() else { break }
+            }
+            let before = current.remainingSeconds
+            try await submit()
+            onClaimSucceeded?()
+            current = try await quota()
             if current.remainingSeconds <= before { break }
         }
         return current
+    }
+
+    public func refresh(enabled: Bool, quota: () async throws -> Quota) async throws -> Quota {
+        lastError = ""
+        return try await Self.runPass(isEnabled: { enabled }, quota: quota) {
+            do { _ = try await self.claim() }
+            catch {
+                self.lastError = error.localizedDescription
+                throw error
+            }
+        }
     }
 
     public func tiers() async throws -> [RewardTier] {
