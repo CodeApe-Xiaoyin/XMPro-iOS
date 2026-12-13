@@ -40,6 +40,7 @@ public final class ImageCache {
         config.requestCachePolicy = .returnCacheDataElseLoad
         config.httpMaximumConnectionsPerHost = 4
         config.timeoutIntervalForRequest = 12
+        config.httpAdditionalHeaders = ["User-Agent": XmlyUserAgent.mediaStream]
         self.session = URLSession(configuration: config)
 
         NotificationCenter.default.addObserver(

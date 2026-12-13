@@ -290,6 +290,33 @@ final class XMProCoreTests: XCTestCase {
         XCTAssertEqual(manager.tasks.first(where: { $0.id == t3.id })?.state, .queued)
     }
 
+    func testAuthenticIOSUserAgentsContainNoAndroidOrAppName() {
+        let agents = [
+            XmlyUserAgent.nativeAPI,
+            XmlyUserAgent.mediaStream,
+            XmlyUserAgent.mobileWeb,
+            XmlyUserAgent.anonymousIOSCookie,
+            XmlyUserAgent.passportIOSCookie(deviceId: "test-ios-device"),
+        ]
+        for value in agents {
+            XCTAssertFalse(value.localizedCaseInsensitiveContains("android"), "Unexpected Android token in: \(value)")
+            XCTAssertFalse(value.localizedCaseInsensitiveContains("xiaomi"), "Unexpected Xiaomi token in: \(value)")
+            XCTAssertFalse(value.localizedCaseInsensitiveContains("xmpro"), "Unexpected third-party app name in: \(value)")
+        }
+        XCTAssertTrue(XmlyUserAgent.nativeAPI.hasPrefix("ting_v"))
+        XCTAssertTrue(XmlyUserAgent.nativeAPI.contains("CFNetwork, iOS "))
+        XCTAssertTrue(XmlyUserAgent.nativeAPI.contains(XmlyUserAgent.hardwareModel))
+        XCTAssertTrue(XmlyUserAgent.mediaStream.hasPrefix("ting/"))
+        XCTAssertTrue(XmlyUserAgent.mediaStream.contains("CFNetwork/"))
+        XCTAssertTrue(XmlyUserAgent.mediaStream.contains("Darwin/"))
+        XCTAssertTrue(XmlyUserAgent.mobileWeb.contains("iPhone"))
+        XCTAssertTrue(XmlyUserAgent.mobileWeb.contains("Safari/"))
+        XCTAssertEqual(
+            XmlyClient.originHeaders(XmlyClient.collectorOrigin)["User-Agent"],
+            XmlyUserAgent.nativeAPI
+        )
+    }
+
     func testPlayPayloadEncryptDecryptRoundTrip() throws {
         let json = #"{"trackId":123456,"bitRate":64000,"duration":301}"#
         let envelope = try XmlyCrypto.encrypt(json, key: XmlyCrypto.playKey)

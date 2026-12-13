@@ -14,7 +14,6 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
 
 public final class XmlyHttp {
     public static let searchOrigin = "https://www.ximalaya.com"
-    public static let liteUserAgent = "ting_3.4.10.3(Android,30)"
     public static let maxResponseBytes = 2 * 1024 * 1024
     private static let maxAttempts = 3
 
@@ -46,6 +45,7 @@ public final class XmlyHttp {
         config.httpCookieAcceptPolicy = .never
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpAdditionalHeaders = ["User-Agent": XmlyUserAgent.nativeAPI]
         return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
 
@@ -154,7 +154,7 @@ public final class XmlyHttp {
             req.httpMethod = "GET"
             req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
             req.setValue("*/*", forHTTPHeaderField: "Accept")
-            req.setValue(Self.liteUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue(XmlyUserAgent.mediaStream, forHTTPHeaderField: "User-Agent")
             do {
                 let (_, response) = try await currentSession.data(for: req)
                 guard let http = response as? HTTPURLResponse,
@@ -269,9 +269,9 @@ public final class XmlyHttp {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("close", forHTTPHeaderField: "Connection")
         let hasCustomUA = headers.keys.contains { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }
-        if !hasCustomUA && origin != searchOrigin {
-            // 避免 iOS URLSession 默认发送 "XMPro/... CFNetwork/... Darwin/..." 与极速版 Android 协议指纹冲突
-            req.setValue(Self.liteUserAgent, forHTTPHeaderField: "User-Agent")
+        if !hasCustomUA {
+            let defaultUA = (origin == searchOrigin) ? XmlyUserAgent.mobileWeb : XmlyUserAgent.nativeAPI
+            req.setValue(defaultUA, forHTTPHeaderField: "User-Agent")
         }
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)

@@ -11,10 +11,8 @@ public final class XmlyClient: QuotaSource {
     public static let collectorOrigin = "https://xdcs-collector.ximalaya.com"
     public static let welfareOrigin = "https://m.ximalaya.com"
     public static let anonymous = "anonymous"
-    public static let mainAppUA = "ting_v9.4.32_c5(CFNetwork, iOS)"
-    public static let anonymousMainAppCookie =
-        "1&_device=android&a1b2c3d4-e5f6-4789-abcd-ef0123456789&9.4.32; " +
-        "channel=and-d10; impl=com.ximalaya.ting.android; appid=1463"
+    public static var mainAppUA: String { XmlyUserAgent.nativeAPI }
+    public static var anonymousMainAppCookie: String { XmlyUserAgent.anonymousIOSCookie }
     public static let qualities = ["m4a_128", "m4a_64", "mp3_64", "mp3_32", "m4a_24"]
     public static let maxCommentPageSize = 30
     public static let parallelPageFetch = 4
@@ -88,7 +86,7 @@ public final class XmlyClient: QuotaSource {
 
     public static func originHeaders(_ origin: String) -> [String: String] {
         if origin == collectorOrigin {
-            return ["User-Agent": "ting_3.4.10.3(Android,30)", "Accept": "*/*"]
+            return ["User-Agent": XmlyUserAgent.nativeAPI, "Accept": "*/*"]
         }
         return [:]
     }
@@ -156,8 +154,8 @@ public final class XmlyClient: QuotaSource {
 
     public func mainAppCookie() -> String? {
         guard let account = credentials else { return nil }
-        return "1&_token=\(account.token); 1&_device=android&\(account.deviceId)&9.5.1; " +
-            "channel=and-d10; impl=com.ximalaya.ting.android; appid=1463"
+        return "1&_token=\(account.token); 1&_device=iPhone&\(account.deviceId)&\(XmlyUserAgent.appVersion); " +
+            "channel=ios-b1; impl=com.gemd.iting; appid=1463"
     }
 
     public func context() throws -> [String: String] {

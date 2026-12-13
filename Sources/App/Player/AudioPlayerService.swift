@@ -269,8 +269,8 @@ public final class AudioPlayerService: NSObject, ObservableObject {
 
         var assetOptions: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: false]
         if !url.isFileURL {
-            // 与极速版 baseInfo 签发保持同一 UA，避免向 CDN 发送 AppleCoreMedia (iPhone)
-            assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = ["User-Agent": XmlyHttp.liteUserAgent]
+            // 使用真实的喜马拉雅 iOS 媒体流 User-Agent
+            assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = ["User-Agent": XmlyUserAgent.mediaStream]
         }
         let asset = AVURLAsset(url: url, options: assetOptions)
         let item = AVPlayerItem(asset: asset)

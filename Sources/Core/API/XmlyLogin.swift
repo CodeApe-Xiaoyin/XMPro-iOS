@@ -238,12 +238,10 @@ public actor XmlyLogin {
         guard let url = URL(string: "\(Self.passport)/\(path)") else {
             throw XmlyError("invalid_url", "登录地址无效", definitive: true)
         }
-        let cookie = "1&_device=android&\(device)&9.5.1;channel=and-d10;" +
-            "impl=com.ximalaya.ting.android;qimei36=;osversion=31;" +
-            "device_model=M2102J2SC;XIM=;net-mode=WIFI;manufacturer=Xiaomi;"
+        let cookie = XmlyUserAgent.passportIOSCookie(deviceId: device)
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.setValue("ting_9.5.1(M2102J2SC,Android31)", forHTTPHeaderField: "User-Agent")
+        req.setValue(XmlyUserAgent.nativeAPI, forHTTPHeaderField: "User-Agent")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
         req.setValue("$version=1", forHTTPHeaderField: "Cookie2")
         req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")

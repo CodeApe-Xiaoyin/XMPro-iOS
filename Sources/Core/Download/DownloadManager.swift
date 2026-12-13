@@ -344,7 +344,7 @@ public final class DownloadManager: ObservableObject {
         var request = URLRequest(url: url)
         let hasUA = resolved.headers.keys.contains { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }
         if !hasUA {
-            request.setValue(XmlyHttp.liteUserAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue(XmlyUserAgent.mediaStream, forHTTPHeaderField: "User-Agent")
         }
         for (k, v) in resolved.headers {
             request.setValue(v, forHTTPHeaderField: k)
