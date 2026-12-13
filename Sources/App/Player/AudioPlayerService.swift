@@ -251,6 +251,7 @@ public final class AudioPlayerService: NSObject, ObservableObject {
 
     public func start(
         url: URL,
+        headers: [String: String] = [:],
         title: String,
         artist: String,
         album: String,
@@ -282,8 +283,12 @@ public final class AudioPlayerService: NSObject, ObservableObject {
 
         var assetOptions: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: false]
         if !url.isFileURL {
-            // 使用真实的喜马拉雅 iOS 媒体流 User-Agent
-            assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = ["User-Agent": XmlyUserAgent.mediaStream]
+            var httpHeaders = headers
+            let hasUA = httpHeaders.keys.contains { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }
+            if !hasUA {
+                httpHeaders["User-Agent"] = XmlyUserAgent.mediaStream
+            }
+            assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = httpHeaders
         }
         let asset = AVURLAsset(url: url, options: assetOptions)
         let item = AVPlayerItem(asset: asset)

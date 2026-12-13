@@ -49,7 +49,8 @@ public struct SettingsRootView: View {
                     NavigationLink {
                         PlaybackSettingsView(vm: vm)
                     } label: {
-                        menuRow(icon: "slider.horizontal.3", title: "播放设置", detail: Formatters.quality(vm.qualitySetting))
+                        let detail = vm.sourceStrategy == .auto ? Formatters.quality(vm.qualitySetting) : vm.sourceStrategy.label
+                        menuRow(icon: "slider.horizontal.3", title: "播放与源设置", detail: detail)
                     }
                     Divider().padding(.leading, 48)
                     NavigationLink {
@@ -604,6 +605,45 @@ public struct PlaybackSettingsView: View {
 
     public var body: some View {
         Form {
+            Section {
+                Picker("负载均衡策略", selection: Binding(
+                    get: { vm.sourceStrategy },
+                    set: { vm.setSourceStrategy($0) }
+                )) {
+                    ForEach(PlaybackSourceStrategy.allCases) { item in
+                        Text(item.label).tag(item)
+                    }
+                }
+                Text(vm.sourceStrategy.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    Text("喜马拉雅主源")
+                    Spacer()
+                    let inAccountCooldown = vm.container.isAccountInCooldown(vm.container.activeAccount)
+                    let xOk = vm.sourceHealth.ximalayaHealthy && !inAccountCooldown
+                    Text(xOk ? "正常" : (inAccountCooldown ? "风控冷却中（已分流）" : "暂缓中（自动恢复）"))
+                        .font(.caption)
+                        .foregroundStyle(xOk ? .green : .orange)
+                }
+
+                HStack {
+                    Text("听友听书备用源")
+                    Spacer()
+                    Text(vm.sourceHealth.tingyouHealthy ? "就绪" : "暂缓中（自动恢复）")
+                        .font(.caption)
+                        .foregroundStyle(vm.sourceHealth.tingyouHealthy ? .green : .orange)
+                }
+
+                Button("重置线路健康与匹配缓存") {
+                    vm.resetSourceHealth()
+                }
+                .font(.subheadline)
+            } header: {
+                Text("播放源与容灾均衡")
+            }
+
             Section("音质偏好") {
                 Picker("默认播放音质", selection: Binding(
                     get: { vm.qualitySetting },

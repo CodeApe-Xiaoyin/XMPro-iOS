@@ -512,4 +512,178 @@ final class XMProCoreTests: XCTestCase {
         let restoredDownloads = container.store.state()["downloads"] as? [[String: Any]] ?? []
         XCTAssertEqual(restoredDownloads.count, 1)
     }
+
+    func testTingyouMatcherCoreTitleAndAntiClickbaitScoring() {
+        XCTAssertEqual(
+            TingyouMatcher.extractCoreTitle("【爆更】灵境行者 | 头陀渊出品 | 腾讯动漫原著"),
+            "灵境行者"
+        )
+        XCTAssertEqual(
+            TingyouMatcher.extractCoreTitle("《大奉打更人》（多人有声剧）"),
+            "大奉打更人"
+        )
+
+        let clickbait = TingyouAlbum(
+            id: "1749165623",
+            title: "我为大明续运三百年｜回到明朝当小吏｜大奉打更人同款",
+            author: "侠名",
+            teller: "剧舞吧精品有声剧",
+            count: 1261
+        )
+        let exact1 = TingyouAlbum(
+            id: "8503927762",
+            title: "大奉打更人|多人有声剧|卖报小郎君著",
+            author: "卖报小郎君",
+            teller: "创声工厂",
+            count: 1337
+        )
+        let exact2 = TingyouAlbum(
+            id: "1890591041",
+            title: "大奉打更人|边江工作室|多播",
+            author: "卖报小郎君",
+            teller: "边江工作室",
+            count: 2653
+        )
+        let ranked = TingyouMatcher.rankAlbums(
+            candidates: [clickbait, exact1, exact2],
+            ximalayaTitle: "大奉打更人 | 边江工作室出品",
+            ximalayaArtist: "边江工作室",
+            expectedTotal: 2650,
+            targetEpisode: 120
+        )
+        XCTAssertEqual(ranked.first?.id, "1890591041")
+        XCTAssertFalse(ranked.contains(where: { $0.id == clickbait.id }), "Clickbait '同款' title must be rejected")
+
+        // Cantonese variant should be rejected when source is Mandarin
+        let cantonese = TingyouAlbum(
+            id: "8162035716",
+            title: "灵境行者（粤语版）| 大奉打更人",
+            author: "佚名",
+            teller: "回声_粤腔很上头",
+            count: 1777
+        )
+        let mandarin = TingyouAlbum(
+            id: "8513553762",
+            title: "灵境行者丨头陀渊出品丨腾讯动漫原著",
+            author: "卖报小郎君",
+            teller: "头陀渊讲故事",
+            count: 2594
+        )
+        let rankedLJ = TingyouMatcher.rankAlbums(
+            candidates: [cantonese, mandarin],
+            ximalayaTitle: "灵境行者 | 头陀渊出品 | 腾讯动漫原著",
+            ximalayaArtist: "头陀渊讲故事",
+            expectedTotal: 2594,
+            targetEpisode: 58
+        )
+        XCTAssertEqual(rankedLJ.first?.id, "8513553762")
+    }
+
+    func testTingyouMatcherHandlesPrologueOffsetAndDuration() throws {
+        // Simulate a 2-episode prologue shift: index 60 actually holds Episode 58
+        let chapters = [
+            TingyouChapter(id: "1", index: 1, title: "精彩片花预告", duration: 60),
+            TingyouChapter(id: "2", index: 2, title: "演播团队介绍", duration: 90),
+            TingyouChapter(id: "58", index: 58, title: "灵境行者 第56集 歪门邪道", duration: 379),
+            TingyouChapter(id: "59", index: 59, title: "灵境行者 第57集 家族联姻", duration: 350),
+            TingyouChapter(id: "60", index: 60, title: "灵境行者 第58集 挟持徐盈盈", duration: 359),
+        ]
+        let track = try Track(
+            rawId: "555555",
+            title: "灵境行者 第 58 集 挟持徐盈盈",
+            artist: "头陀渊讲故事",
+            album: "灵境行者 | 头陀渊出品",
+            albumId: "12345",
+            duration: 360,
+            episode: 58,
+            officialPosition: 58,
+            isPaid: true
+        )
+        let matched = try XCTUnwrap(TingyouMatcher.matchChapter(chapters: chapters, track: track))
+        XCTAssertEqual(matched.chapter.index, 60)
+    }
+
+    func testSourceRouterLoadBalancingAndRiskControlFailover() {
+        let router = PlaybackSourceRouter()
+
+        // 1. Auto + healthy signed-in -> Ximalaya primary, Tingyou failover
+        XCTAssertEqual(
+            router.planRoutes(strategy: .auto, signedIn: true, accountInCooldown: false, trackKnownPaid: true),
+            [.ximalaya, .tingyou]
+        )
+
+        // 2. Auto + account in risk-control cooldown + paid track -> Tingyou ONLY (never hammer cooled-down VIP API)
+        XCTAssertEqual(
+            router.planRoutes(strategy: .auto, signedIn: true, accountInCooldown: true, trackKnownPaid: true),
+            [.tingyou]
+        )
+
+        // 3. Auto + not signed in + known paid track -> Tingyou first directly
+        XCTAssertEqual(
+            router.planRoutes(strategy: .auto, signedIn: false, accountInCooldown: false, trackKnownPaid: true),
+            [.tingyou, .ximalaya]
+        )
+
+        // 4. Auto + not signed in + free/unknown track -> Ximalaya anonymous first, Tingyou failover
+        XCTAssertEqual(
+            router.planRoutes(strategy: .auto, signedIn: false, accountInCooldown: false, trackKnownPaid: nil),
+            [.ximalaya, .tingyou]
+        )
+
+        // 5. TingyouFirst strategy -> Tingyou primary, Ximalaya fallback
+        XCTAssertEqual(
+            router.planRoutes(strategy: .tingyouFirst, signedIn: true, accountInCooldown: false, trackKnownPaid: true),
+            [.tingyou, .ximalaya]
+        )
+
+        // 6. XimalayaOnly strategy -> strictly Ximalaya
+        XCTAssertEqual(
+            router.planRoutes(strategy: .ximalayaOnly, signedIn: false, accountInCooldown: true, trackKnownPaid: true),
+            [.ximalaya]
+        )
+
+        // 7. Circuit breaker opens after 2 transient failures on Ximalaya -> shifts auto priority to Tingyou
+        router.health.recordFailure(.ximalaya, reason: "timeout 1")
+        XCTAssertTrue(router.health.isHealthy(.ximalaya))
+        router.health.recordFailure(.ximalaya, reason: "timeout 2")
+        XCTAssertFalse(router.health.isHealthy(.ximalaya))
+        XCTAssertEqual(
+            router.planRoutes(strategy: .auto, signedIn: true, accountInCooldown: false, trackKnownPaid: true),
+            [.tingyou, .ximalaya]
+        )
+
+        // 8. Cancellation must never trigger failover
+        XCTAssertFalse(PlaybackSourceRouter.isFailoverEligibleError(CancellationError()))
+        XCTAssertTrue(PlaybackSourceRouter.isFailoverEligibleError(XmlyError("rate_limited", "频繁", definitive: true)))
+        XCTAssertTrue(PlaybackSourceRouter.isFailoverEligibleError(XmlyError("login_required", "请先登录", definitive: true)))
+    }
+
+    func testLiveTingyouResolvesRealPaidXimalayaEpisode() async throws {
+        let client = TingyouClient()
+        let track = try Track(
+            rawId: "99887766",
+            title: "灵境行者 第 58 集 挟持徐盈盈",
+            artist: "头陀渊讲故事",
+            album: "灵境行者 | 头陀渊出品 | 腾讯动漫原著 | 都市异能精品",
+            albumId: "68696202",
+            duration: 359,
+            episode: 58,
+            officialPosition: 58,
+            isPaid: true
+        )
+        let resolved = try await client.resolve(track: track, albumTotal: 2594)
+        XCTAssertEqual(resolved.provider, AudioSourceProvider.tingyou)
+        XCTAssertFalse(resolved.requiresReward)
+        XCTAssertTrue(resolved.url.hasPrefix("https://") || resolved.url.hasPrefix("http://"))
+        XCTAssertEqual(resolved.actualQuality, "tingyou_aac")
+        XCTAssertEqual(resolved.headers["User-Agent"], XmlyUserAgent.mobileWeb)
+
+        // Verify the resolved stream URL actually serves HTTP 200 audio
+        var req = URLRequest(url: try XCTUnwrap(URL(string: resolved.url)))
+        req.httpMethod = "HEAD"
+        for (k, v) in resolved.headers { req.setValue(v, forHTTPHeaderField: k) }
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        let http = try XCTUnwrap(resp as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 200)
+    }
 }

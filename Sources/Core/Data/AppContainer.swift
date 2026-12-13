@@ -10,6 +10,7 @@ public final class AppContainer {
     public let store: AppStorage
     public let credentials: SecureCredentials
     public let http: XmlyHttp
+    public let sourceRouter: PlaybackSourceRouter
     public private(set) var downloads: DownloadManager!
     @MainActor private var claiming = false
     @MainActor private var retryClaimAfterByAccount: [String: Date] = [:]
@@ -33,6 +34,7 @@ public final class AppContainer {
         self.store = (try? AppStorage(directory: baseDir)) ?? (try! AppStorage(directory: FileManager.default.temporaryDirectory.appendingPathComponent("xmpro_fallback")))
         self.credentials = SecureCredentials(directory: baseDir)
         self.http = XmlyHttp()
+        self.sourceRouter = PlaybackSourceRouter()
 
         if let saved = defaults.string(forKey: deviceIdKey), !saved.isEmpty {
             self.deviceId = saved
@@ -47,15 +49,7 @@ public final class AppContainer {
             audioDirectory: baseDir.appendingPathComponent("audio", isDirectory: true),
             resolveTrack: { [weak self] track, quality in
                 guard let self else { throw XmlyError("closed", "应用未就绪") }
-                let identity = self.activeAccount
-                do {
-                    return try await self.client(identity).resolve(number: track.number, quality: quality, knownPaid: track.isPaid)
-                } catch let error as XmlyError {
-                    if error.code == "rate_limited", let identity {
-                        self.recordRateLimit(identity: identity, retryAfter: error.retryAfter ?? 3600)
-                    }
-                    throw error
-                }
+                return try await self.resolveForDownload(track: track, quality: quality)
             },
             qualityProvider: { [weak self] in
                 self?.playbackQuality() ?? "auto"
@@ -67,6 +61,79 @@ public final class AppContainer {
 
     public func resetConnections() {
         http.resetConnections()
+        sourceRouter.resetConnections()
+    }
+
+    /// 离线下载专用的多源负载均衡解析：账号未登录或触发风控时自动无缝切至听友备用源。
+    private func resolveForDownload(track: Track, quality: String) async throws -> ResolvedAudio {
+        let identity = self.activeAccount
+        let signedIn = (identity != nil)
+        let inCooldown = isAccountInCooldown(identity)
+        let routes = sourceRouter.planRoutes(
+            strategy: sourceStrategy(),
+            signedIn: signedIn,
+            accountInCooldown: inCooldown,
+            trackKnownPaid: track.isPaid
+        )
+        var lastError: Error?
+        for (idx, provider) in routes.enumerated() {
+            try Task.checkCancellation()
+            let hasFallback = idx < routes.count - 1
+            switch provider {
+            case .ximalaya:
+                do {
+                    let res = try await self.client(identity).resolve(number: track.number, quality: quality, knownPaid: track.isPaid)
+                    sourceRouter.health.recordSuccess(.ximalaya)
+                    return res
+                } catch let error as XmlyError {
+                    lastError = error
+                    if error.code == "rate_limited", let identity {
+                        let delay = error.retryAfter ?? 3600
+                        self.recordRateLimit(identity: identity, retryAfter: delay)
+                        sourceRouter.health.recordFailure(.ximalaya, immediateCooldownSeconds: max(delay, 1800), reason: error.localizedDescription)
+                    } else if error.code == "insufficient_quota", let identity {
+                        self.markQuotaExhausted(identity: identity)
+                    } else if PlaybackSourceRouter.isFailoverEligibleError(error) {
+                        sourceRouter.health.recordFailure(.ximalaya, reason: error.localizedDescription)
+                    }
+                    if !hasFallback || !PlaybackSourceRouter.isFailoverEligibleError(error) {
+                        throw error
+                    }
+                } catch {
+                    lastError = error
+                    if !hasFallback || !PlaybackSourceRouter.isFailoverEligibleError(error) {
+                        throw error
+                    }
+                }
+            case .tingyou:
+                do {
+                    let res = try await sourceRouter.tingyou.resolve(track: track, albumTotal: 0)
+                    sourceRouter.health.recordSuccess(.tingyou)
+                    return res
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let code = (error as? XmlyError)?.code ?? ""
+                    if code != "tingyou_no_match" && code != "tingyou_no_episode" {
+                        sourceRouter.health.recordFailure(.tingyou, reason: error.localizedDescription)
+                    }
+                    if lastError == nil { lastError = error }
+                    if !hasFallback { throw lastError ?? error }
+                }
+            case .local:
+                continue
+            }
+        }
+        throw lastError ?? XmlyError("network", "音频解析失败")
+    }
+
+    public func isAccountInCooldown(_ identity: String?, nowMs: Int64 = ServerClock.shared.now()) -> Bool {
+        guard let identity, !identity.isEmpty,
+              let record = (store.state()["accounts"] as? [String: Any])?[identity] as? [String: Any] else {
+            return false
+        }
+        let cooldownUntilMs = (record["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
+        return cooldownUntilMs > nowMs
     }
 
     public func flushStorage() {
@@ -813,6 +880,14 @@ public final class AppContainer {
 
     public func setDanmakuEnabled(_ enabled: Bool) {
         updatePlayback { $0["danmaku"] = enabled }
+    }
+
+    public func sourceStrategy() -> PlaybackSourceStrategy {
+        PlaybackSourceStrategy.of(playbackDict()["sourceStrategy"] as? String)
+    }
+
+    public func setSourceStrategy(_ strategy: PlaybackSourceStrategy) {
+        updatePlayback { $0["sourceStrategy"] = strategy.rawValue }
     }
 
     public func listeningTabOrder() -> [String] {

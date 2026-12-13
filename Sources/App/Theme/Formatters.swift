@@ -19,6 +19,7 @@ public enum Formatters {
         case "m4a_24": return "AAC 24k"
         case "mp3_64": return "MP3 64k"
         case "mp3_32": return "MP3 32k"
+        case "tingyou_aac": return "听友源 · AAC"
         default: return type.isEmpty ? "自动" : type
         }
     }

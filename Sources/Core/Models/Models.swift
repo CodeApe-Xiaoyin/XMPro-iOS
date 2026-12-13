@@ -176,6 +176,59 @@ public struct Quota: Codable, Equatable {
     }
 }
 
+public enum AudioSourceProvider: String, Codable, Equatable, CaseIterable, Identifiable {
+    case ximalaya
+    case tingyou
+    case local
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .ximalaya: return "喜马拉雅"
+        case .tingyou: return "听友听书"
+        case .local: return "本地离线"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .ximalaya: return "喜马源"
+        case .tingyou: return "听友源"
+        case .local: return "本地"
+        }
+    }
+}
+
+public enum PlaybackSourceStrategy: String, Codable, Equatable, CaseIterable, Identifiable {
+    case auto
+    case tingyouFirst
+    case ximalayaOnly
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .auto: return "智能负载均衡"
+        case .tingyouFirst: return "听友优先（防风控）"
+        case .ximalayaOnly: return "仅喜马拉雅源"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .auto: return "默认走喜马拉雅主源；未登录、风控冷却或播放异常时自动无缝切换至听友备用源。"
+        case .tingyouFirst: return "优先使用听友免费播放源分担流量保护账号，未收录时自动回退至喜马拉雅。"
+        case .ximalayaOnly: return "仅使用喜马拉雅官方线路，关闭备用源自动切换。"
+        }
+    }
+
+    public static func of(_ raw: String?) -> PlaybackSourceStrategy {
+        guard let raw, let matched = PlaybackSourceStrategy(rawValue: raw) else { return .auto }
+        return matched
+    }
+}
+
 public struct ResolvedAudio: Equatable {
     public let url: String
     public let headers: [String: String]
@@ -183,6 +236,8 @@ public struct ResolvedAudio: Equatable {
     public let track: Track
     public let actualQuality: String
     public let accountIdentity: String
+    public let provider: AudioSourceProvider
+    public let failoverReason: String?
 
     public init(
         url: String,
@@ -190,7 +245,9 @@ public struct ResolvedAudio: Equatable {
         requiresReward: Bool,
         track: Track,
         actualQuality: String,
-        accountIdentity: String
+        accountIdentity: String,
+        provider: AudioSourceProvider = .ximalaya,
+        failoverReason: String? = nil
     ) {
         self.url = url
         self.headers = headers
@@ -198,6 +255,21 @@ public struct ResolvedAudio: Equatable {
         self.track = track
         self.actualQuality = actualQuality
         self.accountIdentity = accountIdentity
+        self.provider = provider
+        self.failoverReason = failoverReason
+    }
+
+    public func withFailoverReason(_ reason: String?) -> ResolvedAudio {
+        ResolvedAudio(
+            url: url,
+            headers: headers,
+            requiresReward: requiresReward,
+            track: track,
+            actualQuality: actualQuality,
+            accountIdentity: accountIdentity,
+            provider: provider,
+            failoverReason: reason
+        )
     }
 }
 

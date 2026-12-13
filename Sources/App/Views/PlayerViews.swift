@@ -489,10 +489,18 @@ public struct PlayerFullSheet: View {
             Button {
                 showEffectSheet = true
             } label: {
-                let qText = vm.playingQuality.isEmpty ? Formatters.quality(vm.qualitySetting) : Formatters.quality(vm.playingQuality)
+                let qText: String = {
+                    if vm.playingSourceProvider == .tingyou {
+                        return "听友源"
+                    }
+                    if vm.playingSourceProvider == .local {
+                        return "本地"
+                    }
+                    return vm.playingQuality.isEmpty ? Formatters.quality(vm.qualitySetting) : Formatters.quality(vm.playingQuality)
+                }()
                 let label = vm.effectPreset == .off ? "\(qText) · 音效" : "\(qText) · \(vm.effectPreset.label)"
                 HStack(spacing: 5) {
-                    Image(systemName: "waveform")
+                    Image(systemName: vm.playingSourceProvider == .tingyou ? "arrow.triangle.2.circlepath" : "waveform")
                         .font(.caption2.weight(.semibold))
                     Text(label)
                         .font(.caption.weight(.medium))
@@ -1333,6 +1341,30 @@ public struct EffectSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if vm.playingTrack != nil {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("当前线路：\(vm.playingSourceProvider.displayName)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                Text("策略：\(vm.sourceStrategy.label)")
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                            Spacer()
+                            if vm.playingSourceProvider != .local {
+                                Button(vm.playingSourceProvider == .tingyou ? "切回喜马源" : "切至听友源") {
+                                    vm.switchCurrentTrackSource()
+                                    dismiss()
+                                }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
+                    }
+
                     if vm.effectPreset != .off {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {

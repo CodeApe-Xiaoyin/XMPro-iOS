@@ -24,7 +24,9 @@
 		0B17D4751C0694CD8EC944B4 /* PlayerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE0AFA5939D563D415623A9C /* PlayerViews.swift */; };
 		4D99E7EE6E98B4EE7604934B /* SettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D86647A83B2ED5978AE5A8C5 /* SettingsViews.swift */; };
 		0EFB254161581BFDA1E697F2 /* XMProApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C6DB87A1DB2A40549460EF8 /* XMProApp.swift */; };
+		4DE6267EBB59E3BBFC547A7F /* PlaybackSourceRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A9FBF50C8451554EC3E860 /* PlaybackSourceRouter.swift */; };
 		889D9FEAF5BC6D6196E90D56 /* ServerClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D9F590DA716BA2A5F7AEFC1 /* ServerClock.swift */; };
+		1736A5642ED58A5D59AD7FB4 /* TingyouClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E6536AF8EC461E2B247A332 /* TingyouClient.swift */; };
 		5858CC5151CDEF8E122247E9 /* XmlyClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFED062AF440E8F1FC1AD275 /* XmlyClient.swift */; };
 		981C2FF0E81BF60E077AF23B /* XmlyCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BFF271CEA8703D5800A31FE /* XmlyCrypto.swift */; };
 		BBAE062DA3DCB0BA543CAF35 /* XmlyExperience.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69996B41C453386B1FE11648 /* XmlyExperience.swift */; };
@@ -65,7 +67,9 @@
 		FE0AFA5939D563D415623A9C /* PlayerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PlayerViews.swift"; path = "Sources/App/Views/PlayerViews.swift"; sourceTree = "<group>"; };
 		D86647A83B2ED5978AE5A8C5 /* SettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsViews.swift"; path = "Sources/App/Views/SettingsViews.swift"; sourceTree = "<group>"; };
 		8C6DB87A1DB2A40549460EF8 /* XMProApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "XMProApp.swift"; path = "Sources/App/XMProApp.swift"; sourceTree = "<group>"; };
+		F1A9FBF50C8451554EC3E860 /* PlaybackSourceRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PlaybackSourceRouter.swift"; path = "Sources/Core/API/PlaybackSourceRouter.swift"; sourceTree = "<group>"; };
 		7D9F590DA716BA2A5F7AEFC1 /* ServerClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ServerClock.swift"; path = "Sources/Core/API/ServerClock.swift"; sourceTree = "<group>"; };
+		9E6536AF8EC461E2B247A332 /* TingyouClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TingyouClient.swift"; path = "Sources/Core/API/TingyouClient.swift"; sourceTree = "<group>"; };
 		BFED062AF440E8F1FC1AD275 /* XmlyClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "XmlyClient.swift"; path = "Sources/Core/API/XmlyClient.swift"; sourceTree = "<group>"; };
 		8BFF271CEA8703D5800A31FE /* XmlyCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "XmlyCrypto.swift"; path = "Sources/Core/API/XmlyCrypto.swift"; sourceTree = "<group>"; };
 		69996B41C453386B1FE11648 /* XmlyExperience.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "XmlyExperience.swift"; path = "Sources/Core/API/XmlyExperience.swift"; sourceTree = "<group>"; };
@@ -149,7 +153,9 @@
 				FE0AFA5939D563D415623A9C /* PlayerViews.swift */,
 				D86647A83B2ED5978AE5A8C5 /* SettingsViews.swift */,
 				8C6DB87A1DB2A40549460EF8 /* XMProApp.swift */,
+				F1A9FBF50C8451554EC3E860 /* PlaybackSourceRouter.swift */,
 				7D9F590DA716BA2A5F7AEFC1 /* ServerClock.swift */,
+				9E6536AF8EC461E2B247A332 /* TingyouClient.swift */,
 				BFED062AF440E8F1FC1AD275 /* XmlyClient.swift */,
 				8BFF271CEA8703D5800A31FE /* XmlyCrypto.swift */,
 				69996B41C453386B1FE11648 /* XmlyExperience.swift */,
@@ -303,7 +309,9 @@
 				0B17D4751C0694CD8EC944B4 /* PlayerViews.swift in Sources */,
 				4D99E7EE6E98B4EE7604934B /* SettingsViews.swift in Sources */,
 				0EFB254161581BFDA1E697F2 /* XMProApp.swift in Sources */,
+				4DE6267EBB59E3BBFC547A7F /* PlaybackSourceRouter.swift in Sources */,
 				889D9FEAF5BC6D6196E90D56 /* ServerClock.swift in Sources */,
+				1736A5642ED58A5D59AD7FB4 /* TingyouClient.swift in Sources */,
 				5858CC5151CDEF8E122247E9 /* XmlyClient.swift in Sources */,
 				981C2FF0E81BF60E077AF23B /* XmlyCrypto.swift in Sources */,
 				BBAE062DA3DCB0BA543CAF35 /* XmlyExperience.swift in Sources */,
@@ -387,7 +395,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 36;
+				CURRENT_PROJECT_VERSION = 37;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
@@ -411,7 +419,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 36;
+				CURRENT_PROJECT_VERSION = 37;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;

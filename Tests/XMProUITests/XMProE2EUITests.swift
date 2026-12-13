@@ -131,6 +131,17 @@ final class XMProE2EUITests: XCTestCase {
         }
         sleep(1)
 
+        // 8b. Verify Source Switch & Effect Sheet from top bar pill
+        let topPill = app.buttons.matching(NSPredicate(format: "label CONTAINS '音效'")).firstMatch
+        if topPill.waitForExistence(timeout: 5) {
+            topPill.tap()
+            let routeLabel = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '当前线路'")).firstMatch
+            XCTAssertTrue(routeLabel.waitForExistence(timeout: 6), "Source status card should appear in EffectSheet")
+            saveShot("audit_b37_source_switch")
+            if app.buttons["完成"].exists { app.buttons["完成"].tap() }
+            sleep(1)
+        }
+
         // Dismiss Full Screen Player
         let closePlayerBtn = app.buttons.matching(NSPredicate(format: "label == 'chevron.down' OR identifier == 'chevron.down'")).firstMatch
         if closePlayerBtn.exists && closePlayerBtn.isHittable {
@@ -147,12 +158,22 @@ final class XMProE2EUITests: XCTestCase {
         sleep(1)
         saveShot("audit_b36_07_listening")
 
-        // 10. Switch to Settings tab ("我的") and check About version tag
+        // 10. Switch to Settings tab ("我的"), verify Playback & Source Settings, and check About version tag
         let settingsTab = app.tabBars.buttons["我的"].exists ? app.tabBars.buttons["我的"] : app.buttons["我的"]
         XCTAssertTrue(settingsTab.waitForExistence(timeout: 8), "Settings tab should exist")
         settingsTab.tap()
         sleep(1)
         saveShot("audit_b36_08_settings")
+
+        let sourceSettingsRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '播放与源设置'")).firstMatch
+        XCTAssertTrue(sourceSettingsRow.waitForExistence(timeout: 8), "Playback & Source Settings row should exist")
+        sourceSettingsRow.tap()
+        let loadBalanceHeader = app.staticTexts["播放源与容灾均衡"]
+        XCTAssertTrue(loadBalanceHeader.waitForExistence(timeout: 8), "Load balancing settings section should appear")
+        saveShot("audit_b37_source_settings")
+        let settingsBack = app.navigationBars.buttons.element(boundBy: 0)
+        if settingsBack.exists && settingsBack.isHittable { settingsBack.tap() }
+        sleep(1)
 
         // Scroll settings up so "关于 XMPro" clears the bottom MiniPlayer accessory bar cleanly
         app.swipeUp()
@@ -162,8 +183,8 @@ final class XMProE2EUITests: XCTestCase {
         aboutRow.tap()
         let aboutTitle = app.staticTexts["XMPro for iOS"]
         XCTAssertTrue(aboutTitle.waitForExistence(timeout: 8), "About view should open")
-        let versionLabel = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'v0.1.24 (b36)'")).firstMatch
-        XCTAssertTrue(versionLabel.waitForExistence(timeout: 8), "About view should display dynamic Build 36 version tag")
+        let versionLabel = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'v0.1.24 (b37)'")).firstMatch
+        XCTAssertTrue(versionLabel.waitForExistence(timeout: 8), "About view should display dynamic Build 37 version tag")
         saveShot("audit_b36_09_about")
 
         // 11. Background & foreground lifecycle verification while audio plays

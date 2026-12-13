@@ -220,6 +220,15 @@ public final class MainViewModel: ObservableObject {
     // MARK: - Playback State
     @Published public var playingTrack: Track?
     @Published public var playingQuality: String = ""
+    @Published public var playingSourceProvider: AudioSourceProvider = .ximalaya
+    @Published public var sourceStrategy: PlaybackSourceStrategy = .auto
+    @Published public var sourceHealth: SourceHealthSnapshot = SourceHealthSnapshot(
+        ximalayaHealthy: true,
+        ximalayaCooldownRemainingSec: 0,
+        tingyouHealthy: true,
+        tingyouCooldownRemainingSec: 0,
+        lastSwitchReason: nil
+    )
     @Published public var queueAll: [Track] = []
     @Published public var queueIndex: Int = 0
     @Published public var queueRangeStart: Int = 1
@@ -283,6 +292,10 @@ public final class MainViewModel: ObservableObject {
     private var playingMetadataDurationSec: Double = 0
     private var pendingVipDebitSeconds: Double = 0
     private var suspectedVoiceRiskControl: Bool = false
+    private var currentTrackFailedProviders: Set<AudioSourceProvider> = []
+    private var lastRequestedResumeMs: Int64 = 0
+    private var lastFailoverToastProvider: AudioSourceProvider?
+    private var lastFailoverToastAt: Date = .distantPast
     private var finishingTrackId: String?
     private var cancellables: Set<AnyCancellable> = []
     private var tickerTask: Task<Void, Never>?
@@ -423,12 +436,14 @@ public final class MainViewModel: ObservableObject {
         introSkipSeconds = container.introSkipSeconds()
         outroSkipSeconds = container.outroSkipSeconds()
         danmakuEnabled = container.danmakuEnabled()
+        sourceStrategy = container.sourceStrategy()
         listeningTabOrder = ListeningTabKey.normalize(container.listeningTabOrder())
         player.setSpeed(playSpeed)
         player.setVolume(playVolume)
         refreshAccounts()
         refreshBookmarks()
         refreshLocalPositions()
+        refreshSourceHealth()
     }
 
     private func bindPlayerAndDownloads() {
@@ -456,7 +471,8 @@ public final class MainViewModel: ObservableObject {
             self?.handleTrackEnded(mediaId: endedId)
         }
         player.onActualDurationObserved = { [weak self] mediaId, actualMs in
-            guard let self, self.playingTrack?.id == mediaId else { return }
+            guard let self, self.playingTrack?.id == mediaId,
+                  self.playingSourceProvider == .ximalaya else { return }
             if XmlyRewards.isSuspectedVoiceRestriction(
                 requiresReward: self.playingRequiresReward,
                 metadataDurationSec: self.playingMetadataDurationSec,
@@ -464,6 +480,31 @@ public final class MainViewModel: ObservableObject {
             ) {
                 self.suspectedVoiceRiskControl = true
                 self.pendingVipDebitSeconds = 0
+                if let id = self.playingRewardAccountIdentity, !id.isEmpty, id != XmlyClient.anonymous {
+                    self.container.recordRateLimit(identity: id, retryAfter: 24 * 3600)
+                    self.refreshAccounts()
+                }
+                self.container.sourceRouter.health.recordFailure(
+                    .ximalaya,
+                    immediateCooldownSeconds: 24 * 3600,
+                    reason: "检测到官方限制提示音"
+                )
+                self.refreshSourceHealth()
+                // 若启用多源容灾且本集尚未尝试听友源，立即原地无缝切源继续播放当前集
+                if self.sourceStrategy != .ximalayaOnly,
+                   !self.currentTrackFailedProviders.contains(.tingyou),
+                   let track = self.playingTrack {
+                    self.currentTrackFailedProviders.insert(.ximalaya)
+                    let resumePos = max(0, self.lastRequestedResumeMs)
+                    self.showToast("主源触发限制提示音，正在无缝切换至听友备用源…")
+                    self.startTrack(
+                        track,
+                        resumePositionMs: resumePos,
+                        resetRecovery: true,
+                        preferredProvider: .tingyou,
+                        excludedProviders: self.currentTrackFailedProviders
+                    )
+                }
             }
         }
         player.onRemoteNext = { [weak self] in
@@ -554,6 +595,7 @@ public final class MainViewModel: ObservableObject {
 
         // Aggressive memory trim for iOS background audio (Jetsam protection)
         player.setBackgroundMode(true)
+        container.sourceRouter.purgeCaches(keepingAlbumKey: playingTrack?.albumKey)
         danmakuCache.removeAll()
         danmakuEntries = []
         if !commentsOpen {
@@ -1479,10 +1521,18 @@ public final class MainViewModel: ObservableObject {
     }
 
     private func startTrack(_ requested: Track, resumePositionMs: Int64, queue: QueueSelection? = nil,
-                            locateAlbum: Bool = false, resetRecovery: Bool = true) {
+                            locateAlbum: Bool = false, resetRecovery: Bool = true,
+                            preferredProvider: AudioSourceProvider? = nil,
+                            excludedProviders: Set<AudioSourceProvider> = []) {
         cancelPlaybackRequest()
         let seq = playSeq
         if resetRecovery { recoveryCount = 0 }
+        if playingTrack?.id != requested.id || excludedProviders.isEmpty {
+            currentTrackFailedProviders = excludedProviders
+        } else {
+            currentTrackFailedProviders.formUnion(excludedProviders)
+        }
+        lastRequestedResumeMs = max(0, resumePositionMs)
         pendingTrackId = requested.id
         playbackResolving = true
         playbackTask = Task {
@@ -1509,26 +1559,35 @@ public final class MainViewModel: ObservableObject {
                     try Task.checkCancellation()
                 }
                 let finalUrl: URL
+                var finalHeaders: [String: String] = [:]
                 var resolvedTrack = track
                 var qualityLabel = "本地文件"
+                var resolvedProvider: AudioSourceProvider = .local
+                var failoverNotice: String? = nil
                 var trackRequiresReward = false
                 var trackRewardAccount: String? = nil
 
                 if let localUrl {
                     finalUrl = localUrl
                 } else {
-                    let resolved = try await resolveWithRetry(
-                        trackNumber: track.number,
+                    let expectedTotal = max(selection?.total ?? 0, queueAlbumTotal)
+                    let resolved = try await resolveMultiSource(
+                        track: track,
                         quality: qualitySetting,
-                        knownPaid: track.isPaid
+                        albumTotal: expectedTotal,
+                        preferredProvider: preferredProvider,
+                        excludedProviders: excludedProviders
                     )
                     guard seq == playSeq else { return }
                     guard resolved.track.id == track.id, let url = URL(string: resolved.url) else {
                         throw XmlyError("invalid_media", "音频地址无效")
                     }
                     finalUrl = url
+                    finalHeaders = resolved.headers
                     resolvedTrack = resolved.track
                     qualityLabel = resolved.actualQuality
+                    resolvedProvider = resolved.provider
+                    failoverNotice = resolved.failoverReason
                     trackRequiresReward = resolved.requiresReward
                     trackRewardAccount = resolved.requiresReward ? resolved.accountIdentity : nil
                 }
@@ -1569,14 +1628,26 @@ public final class MainViewModel: ObservableObject {
 
                 playingTrack = resolvedTrack.albumKey.isEmpty && !track.albumKey.isEmpty ? track : resolvedTrack
                 playingQuality = qualityLabel
+                playingSourceProvider = resolvedProvider
+                refreshSourceHealth()
                 progress.durationMs = durMs
                 progress.positionMs = startMs
                 pendingTrackId = nil
                 playbackResolving = false
                 let subtitle = [resolvedTrack.album, resolvedTrack.artist].filter { !$0.isEmpty }.joined(separator: " · ")
 
+                if let failoverNotice {
+                    let now = Date()
+                    if lastFailoverToastProvider != resolvedProvider || now.timeIntervalSince(lastFailoverToastAt) > 120 {
+                        lastFailoverToastProvider = resolvedProvider
+                        lastFailoverToastAt = now
+                        showToast(failoverNotice)
+                    }
+                }
+
                 player.start(
                     url: finalUrl,
+                    headers: finalHeaders,
                     title: resolvedTrack.title,
                     artist: subtitle,
                     album: resolvedTrack.album,
@@ -1593,13 +1664,112 @@ public final class MainViewModel: ObservableObject {
                 pendingTrackId = nil
                 playbackResolving = false
                 player.endBackgroundTransition()
+                refreshSourceHealth()
                 showToast(error.localizedDescription)
             }
         }
     }
 
-    private func resolveWithRetry(trackNumber: String, quality: String, knownPaid: Bool? = nil) async throws -> ResolvedAudio {
-        let delays: [UInt64] = [0, 1_000_000_000, 2_500_000_000]
+    private func resolveMultiSource(
+        track: Track,
+        quality: String,
+        albumTotal: Int,
+        preferredProvider: AudioSourceProvider?,
+        excludedProviders: Set<AudioSourceProvider>
+    ) async throws -> ResolvedAudio {
+        let inCooldown = container.isAccountInCooldown(container.activeAccount)
+        let routes = container.sourceRouter.planRoutes(
+            strategy: sourceStrategy,
+            signedIn: signedIn,
+            accountInCooldown: inCooldown,
+            trackKnownPaid: track.isPaid,
+            preferredProvider: preferredProvider,
+            excludedProviders: excludedProviders
+        )
+        guard !routes.isEmpty else {
+            throw XmlyError("no_source", "暂无可用播放源，请检查网络或账号状态")
+        }
+
+        var primaryFailure: Error?
+        var lastError: Error?
+
+        for (idx, provider) in routes.enumerated() {
+            try Task.checkCancellation()
+            let hasFallback = idx < routes.count - 1
+            switch provider {
+            case .ximalaya:
+                do {
+                    let res = try await resolveXimalayaWithRetry(
+                        trackNumber: track.number,
+                        quality: quality,
+                        knownPaid: track.isPaid,
+                        fastFail: hasFallback
+                    )
+                    container.sourceRouter.health.recordSuccess(.ximalaya)
+                    if primaryFailure != nil {
+                        return res.withFailoverReason(PlaybackSourceRouter.failoverBannerMessage(from: primaryFailure, switchedTo: .ximalaya))
+                    }
+                    return res
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    lastError = error
+                    if primaryFailure == nil { primaryFailure = error }
+                    if let xmErr = error as? XmlyError, xmErr.code == "rate_limited" {
+                        let delay = max(xmErr.retryAfter ?? 3600, 1800)
+                        container.sourceRouter.health.recordFailure(.ximalaya, immediateCooldownSeconds: delay, reason: xmErr.localizedDescription)
+                    } else if PlaybackSourceRouter.isFailoverEligibleError(error) {
+                        container.sourceRouter.health.recordFailure(.ximalaya, reason: error.localizedDescription)
+                    }
+                    if !hasFallback || !PlaybackSourceRouter.isFailoverEligibleError(error) {
+                        throw error
+                    }
+                }
+
+            case .tingyou:
+                do {
+                    let res = try await container.sourceRouter.tingyou.resolve(track: track, albumTotal: albumTotal)
+                    container.sourceRouter.health.recordSuccess(.tingyou)
+                    let reason: String?
+                    if let primaryFailure {
+                        reason = PlaybackSourceRouter.failoverBannerMessage(from: primaryFailure, switchedTo: .tingyou)
+                    } else if sourceStrategy == .auto && inCooldown {
+                        reason = "账号风控冷却中，已自动使用听友备用源"
+                    } else if sourceStrategy == .auto && !signedIn && track.isPaid == true {
+                        reason = "未登录账号，已自动使用听友备用源"
+                    } else {
+                        reason = nil
+                    }
+                    return res.withFailoverReason(reason)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let code = (error as? XmlyError)?.code ?? ""
+                    // 仅对网络/接口故障记入熔断，未收录某张专辑不触发听友源整体熔断
+                    if code != "tingyou_no_match" && code != "tingyou_no_episode" {
+                        container.sourceRouter.health.recordFailure(.tingyou, reason: error.localizedDescription)
+                    }
+                    if primaryFailure == nil { primaryFailure = error }
+                    if lastError == nil { lastError = error }
+                    if !hasFallback {
+                        throw lastError ?? error
+                    }
+                }
+
+            case .local:
+                continue
+            }
+        }
+        throw lastError ?? XmlyError("network", "音频解析失败")
+    }
+
+    private func resolveXimalayaWithRetry(
+        trackNumber: String,
+        quality: String,
+        knownPaid: Bool? = nil,
+        fastFail: Bool = false
+    ) async throws -> ResolvedAudio {
+        let delays: [UInt64] = fastFail ? [0, 800_000_000] : [0, 1_000_000_000, 2_500_000_000]
         var lastError: Error?
         var attemptedPlaybackClaim = false
         for wait in delays {
@@ -1650,6 +1820,39 @@ public final class MainViewModel: ObservableObject {
 
     private func handlePlaybackFailure(message: String, atMs: Int64) {
         guard let track = playingTrack, !playbackResolving, player.currentMediaId == track.id, player.wantsPlayback else { return }
+
+        // 优先尝试无感切换至另一可用播放源，实现播放中异常秒级容灾
+        let currentSource = playingSourceProvider
+        if currentSource != .local && sourceStrategy != .ximalayaOnly {
+            let alternate: AudioSourceProvider = (currentSource == .ximalaya) ? .tingyou : .ximalaya
+            let canUseAlternate: Bool = {
+                guard !currentTrackFailedProviders.contains(alternate) else { return false }
+                if alternate == .ximalaya && container.isAccountInCooldown(container.activeAccount) && track.isPaid != false {
+                    return false
+                }
+                return true
+            }()
+            if canUseAlternate {
+                currentTrackFailedProviders.insert(currentSource)
+                container.sourceRouter.health.recordFailure(currentSource, reason: message)
+                refreshSourceHealth()
+                showToast("当前线路播放异常，正在无缝切换至\(alternate.displayName)…")
+                recoveryTask?.cancel()
+                recoveryTask = Task {
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    guard !Task.isCancelled, playingTrack?.id == track.id, player.wantsPlayback else { return }
+                    startTrack(
+                        track,
+                        resumePositionMs: atMs,
+                        resetRecovery: false,
+                        preferredProvider: alternate,
+                        excludedProviders: currentTrackFailedProviders
+                    )
+                }
+                return
+            }
+        }
+
         if recoveryCount < 3 {
             recoveryCount += 1
             showToast("网络波动，正在自动重连（\(recoveryCount)/3）…")
@@ -1662,6 +1865,37 @@ public final class MainViewModel: ObservableObject {
         } else {
             showToast(message)
         }
+    }
+
+    public func setSourceStrategy(_ strategy: PlaybackSourceStrategy) {
+        sourceStrategy = strategy
+        container.setSourceStrategy(strategy)
+        showToast("播放源策略：\(strategy.label)")
+    }
+
+    public func refreshSourceHealth() {
+        sourceHealth = container.sourceRouter.health.snapshot()
+    }
+
+    public func resetSourceHealth() {
+        container.sourceRouter.health.reset()
+        container.sourceRouter.purgeCaches()
+        refreshSourceHealth()
+        showToast("已重置播放源健康状态与匹配缓存")
+    }
+
+    public func switchCurrentTrackSource() {
+        guard let track = playingTrack, playingSourceProvider != .local else { return }
+        let target: AudioSourceProvider = (playingSourceProvider == .tingyou) ? .ximalaya : .tingyou
+        let currentPos = progress.positionMs
+        showToast("正在切换至\(target.displayName)…")
+        startTrack(
+            track,
+            resumePositionMs: currentPos,
+            resetRecovery: true,
+            preferredProvider: target,
+            excludedProviders: [playingSourceProvider]
+        )
     }
 
     private func consumePendingVipDebit(minSeconds: Int) -> (identity: String, seconds: Int)? {
@@ -1788,6 +2022,8 @@ public final class MainViewModel: ObservableObject {
         player.stop()
         playingTrack = nil
         playingQuality = ""
+        playingSourceProvider = .ximalaya
+        currentTrackFailedProviders.removeAll()
         officialSkipSegment = nil
         outroSkippedTrackId = nil
         playingRequiresReward = false
@@ -2335,6 +2571,8 @@ public final class MainViewModel: ObservableObject {
 
     public func signInWithCookie(_ raw: String) async throws {
         _ = try await container.signIn(rawInput: raw)
+        container.sourceRouter.health.recordSuccess(.ximalaya)
+        refreshSourceHealth()
         refreshAccounts()
         showToast("登录成功")
         await refreshListening()
@@ -2348,6 +2586,8 @@ public final class MainViewModel: ObservableObject {
     public func verifySms(challengeId: String, code: String, makePrimary: Bool) async throws {
         let result = try await loginService.verifySms(challengeId: challengeId, code: code)
         _ = try await container.signIn(result: result, makePrimary: makePrimary)
+        container.sourceRouter.health.recordSuccess(.ximalaya)
+        refreshSourceHealth()
         refreshAccounts()
         showToast("短信登录成功")
         await refreshListening()
@@ -2373,6 +2613,8 @@ public final class MainViewModel: ObservableObject {
         flushVipListeningDebit(minSeconds: 15)
         do {
             try container.switchAccount(identity: identity)
+            container.sourceRouter.health.recordSuccess(.ximalaya)
+            refreshSourceHealth()
             updates = []
             subscriptions = []
             subscriptionTotals = [:]
@@ -2489,6 +2731,8 @@ public final class MainViewModel: ObservableObject {
     public func resumeRewards(identity: String) {
         guard accounts.contains(where: { $0.identity == identity && $0.paused }) else { return }
         container.resumeRewards(identity: identity)
+        container.sourceRouter.health.recordSuccess(.ximalaya)
+        refreshSourceHealth()
         refreshAccounts()
         showToast("已恢复自动领听时")
         if identity == container.activeAccount && claimPass == nil { requestAutoClaim(force: true) }
