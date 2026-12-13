@@ -752,4 +752,242 @@ final class XMProCoreTests: XCTestCase {
         let matched = try XCTUnwrap(TingyouMatcher.matchChapter(chapters: chapters, track: track))
         XCTAssertEqual(matched.chapter.index, 42)
     }
+
+    func testTingyouMatcherTitleNarratorAndEpisodeEdgeCases() throws {
+        // extractCoreTitle must strip trailing promo brackets & episode tails even if a raw track title is passed
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("灵境行者-第001集 礼物【超好听哦，必听系列】"), "灵境行者")
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("灵境行者 第90集 等待公告"), "灵境行者")
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("灵境行者（粤语版）0048-婴灵（1）"), "灵境行者")
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("灵境行者-精彩片花【↓正文在下面】"), "灵境行者")
+
+        // Narrator hints must strip prefixes like "有声的" and extract stems before "领衔"
+        let hints = TingyouMatcher.extractNarratorHints(
+            artist: "有声的紫襟",
+            albumTitle: "灵境行者丨腾讯动漫原著丨卖报小郎君口碑新作丨紫襟领衔多人有声剧"
+        )
+        XCTAssertTrue(hints.contains("有声的紫襟"))
+        XCTAssertTrue(hints.contains("紫襟"))
+
+        // Episode number extraction across Chinese, leading-zero numeric, and trailer titles
+        XCTAssertEqual(TingyouMatcher.extractEpisodeNumber(from: "灵境行者-第001集 礼物【超好听哦，必听系列】", albumCore: "灵境行者"), 1)
+        XCTAssertEqual(TingyouMatcher.extractEpisodeNumber(from: "【新书搜：我的老千生涯】第2007集 后记八（2）（全书完结）", albumCore: "灵境行者"), 2007)
+        XCTAssertEqual(TingyouMatcher.extractEpisodeNumber(from: "灵境行者（粤语版）0048-婴灵（1）", albumCore: "灵境行者"), 48)
+        XCTAssertNil(TingyouMatcher.extractEpisodeNumber(from: "灵境行者（粤语版）·简介片花（1月3号上午9点正式跟大家见面哦！）", albumCore: "灵境行者"))
+        XCTAssertNil(TingyouMatcher.extractEpisodeNumber(from: "000片花", albumCore: "灵境行者"))
+
+        // Promo brackets must be stripped from chapter subtitles without hurting meaningful content
+        XCTAssertEqual(
+            TingyouMatcher.extractChapterSubtitle("灵境行者-第001集 礼物【超好听哦，必听系列】", albumCore: "灵境行者"),
+            "礼物"
+        )
+        XCTAssertEqual(
+            TingyouMatcher.extractChapterSubtitle("第450集 硬指标（2）【搜新书：民间诡闻实录】", albumCore: "灵境行者"),
+            "硬指标2"
+        )
+        XCTAssertEqual(
+            TingyouMatcher.extractChapterSubtitle("灵境行者（粤语版）0048-婴灵（1）", albumCore: "灵境行者"),
+            "婴灵1"
+        )
+    }
+
+    func testTingyouMatcherSystemicMultiGenreGuardrails() throws {
+        // 1. Guillemets + volume/format suffixes must reduce cleanly to the true book title
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("《剑来》上 | 原文无删减&大斌"), "剑来")
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("《诛仙》全篇|腾讯动漫原著|多人精品有声剧"), "诛仙")
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("斗破苍穹 全景声 | 天蚕土豆著 | 辰羽工作室演播"), "斗破苍穹")
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("鬼吹灯1合集丨含《精绝古城》"), "鬼吹灯")
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("盗墓笔记第1-8部|周建龙演播|南派三叔著"), "盗墓笔记")
+        XCTAssertEqual(TingyouMatcher.extractCoreTitle("《超级惊悚直播（3D音效》有声的紫襟"), "超级惊悚直播")
+
+        // 2. Series volume conflict: 鬼吹灯1合集 must reject 鬼吹灯2合集, while 《剑来》上 can still match full 剑来
+        let gcd1 = TingyouAlbum(id: "1", title: "鬼吹灯1合集丨含《精绝古城》｜有声的紫襟", teller: "有声的紫襟", count: 418)
+        let gcd2 = TingyouAlbum(id: "2", title: "鬼吹灯2合集｜含《黄皮子坟》｜有声的紫襟", teller: "有声的紫襟", count: 459)
+        let gcdRanked = TingyouMatcher.rankAlbums(
+            candidates: [gcd2, gcd1],
+            ximalayaTitle: "鬼吹灯1合集丨含《精绝古城》｜有声的紫襟领衔多人有声剧",
+            ximalayaArtist: "有声的紫襟",
+            expectedTotal: 418
+        )
+        XCTAssertEqual(gcdRanked.first?.id, "1")
+        XCTAssertGreaterThan(
+            TingyouMatcher.scoreAlbum(candidate: gcd1, ximalayaTitle: "鬼吹灯1合集", ximalayaArtist: "有声的紫襟", expectedTotal: 418),
+            TingyouMatcher.scoreAlbum(candidate: gcd2, ximalayaTitle: "鬼吹灯1合集", ximalayaArtist: "有声的紫襟", expectedTotal: 418) + 100
+        )
+
+        // 3. Sequel / spinoff & bidirectional commentary rejection
+        let bmdxSequel = TingyouAlbum(id: "s1", title: "白眉大侠后传", teller: "马长辉", count: 286)
+        let bmdxReal = TingyouAlbum(id: "r1", title: "白眉大侠 | 单田芳评书（喜马独家400回精装版）", teller: "单田芳评书", count: 400)
+        XCTAssertLessThan(
+            TingyouMatcher.scoreAlbum(candidate: bmdxSequel, ximalayaTitle: "白眉大侠 | 单田芳评书", ximalayaArtist: "单田芳评书", expectedTotal: 401),
+            TingyouMatcher.minimumAlbumScore
+        )
+        let bmdxRanked = TingyouMatcher.rankAlbums(
+            candidates: [bmdxSequel, bmdxReal],
+            ximalayaTitle: "白眉大侠 | 单田芳评书（喜马精制版）",
+            ximalayaArtist: "单田芳评书",
+            expectedTotal: 401
+        )
+        XCTAssertEqual(bmdxRanked.map(\.id), ["r1"])
+
+        let novelFull = TingyouAlbum(id: "f1", title: "我不是戏神", teller: "三九音域", count: 1736)
+        XCTAssertLessThan(
+            TingyouMatcher.scoreAlbum(candidate: novelFull, ximalayaTitle: "我不是戏神 | 原著小说解读| 三九音域", ximalayaArtist: "喜闻乐见能量站", expectedTotal: 230),
+            TingyouMatcher.minimumAlbumScore
+        )
+
+        // 4. Chinese numerals + no false positive on "五虎上将之一"
+        XCTAssertEqual(TingyouMatcher.parseChineseNumber("二"), 2)
+        XCTAssertEqual(TingyouMatcher.parseChineseNumber("四十六"), 46)
+        XCTAssertEqual(TingyouMatcher.parseChineseNumber("一百一十八"), 118)
+        XCTAssertEqual(TingyouMatcher.extractEpisodeNumber(from: "第四十六章 最霸道的蛊", albumCore: "超级惊悚直播"), 46)
+        XCTAssertEqual(TingyouMatcher.extractEpisodeNumber(from: "庆余年0040初入范府", albumCore: "庆余年"), 40)
+        XCTAssertEqual(TingyouMatcher.extractEpisodeNumber(from: "剑来（壹） - 笼中雀045", albumCore: "剑来"), 45)
+        XCTAssertNil(TingyouMatcher.extractEpisodeNumber(from: "他表面上虽是五虎上将之一 却是货真价实的水货？", albumCore: "三国演义"))
+
+        // 5. Trailer / promo track must NOT match a regular numbered episode solely by index
+        let regularChapters = [
+            TingyouChapter(id: "1", index: 1, title: "001 开始", duration: 600),
+            TingyouChapter(id: "2", index: 2, title: "002 说谎", duration: 579),
+        ]
+        let promoTrack = try Track(
+            rawId: "999002",
+            title: "搜新书：天才俱乐部2：真实逃杀",
+            artist: "主播A",
+            album: "十日终焉",
+            albumId: "84621294",
+            duration: 32,
+            officialPosition: 2,
+            isPaid: false
+        )
+        XCTAssertNil(TingyouMatcher.matchChapter(chapters: regularChapters, track: promoTrack))
+
+        // 6. Exact mirror album must beat bare-title duplicate even if duplicate has +1 count
+        let bareDup = TingyouAlbum(id: "4417156070", title: "灵境行者", teller: "紫襟", count: 2009)
+        let exactMirror = TingyouAlbum(id: "3419792210", title: "灵境行者丨卖报小郎君口碑新作丨紫襟领衔多人有声剧", teller: "有声的紫襟", count: 2008)
+        let zjRanked = TingyouMatcher.rankAlbums(
+            candidates: [bareDup, exactMirror],
+            ximalayaTitle: "灵境行者丨腾讯动漫原著丨卖报小郎君口碑新作丨紫襟领衔多人有声剧",
+            ximalayaArtist: "有声的紫襟",
+            expectedTotal: 2008
+        )
+        XCTAssertEqual(zjRanked.first?.id, "3419792210")
+    }
+
+    func testLiveXimalayaAlbumBackfillsAndResolvesAllLingjingEditionsOnTingyou() async throws {
+        func verifyStreamHead(_ resolved: ResolvedAudio) async throws {
+            XCTAssertEqual(resolved.provider, .tingyou)
+            XCTAssertTrue(resolved.url.hasPrefix("https://"))
+            var req = URLRequest(url: try XCTUnwrap(URL(string: resolved.url)))
+            req.httpMethod = "HEAD"
+            for (k, v) in resolved.headers { req.setValue(v, forHTTPHeaderField: k) }
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            let http = try XCTUnwrap(resp as? HTTPURLResponse)
+            XCTAssertEqual(http.statusCode, 200, "Expected HTTP 200 for \(resolved.track.title)")
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xmpro_lingjing_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let defaults = UserDefaults(suiteName: "xmpro.test.\(UUID().uuidString)")!
+        let container = AppContainer(directory: dir, defaults: defaults)
+        let xmly = XmlyClient(http: container.http)
+        let tingyou = container.sourceRouter.tingyou
+
+        // 1. 头陀渊版 (129777333): XmlyClient.album must backfill albumTitle & artist onto tracks
+        let ttyPage = try await xmly.album(albumId: "129777333", page: 1, pageSize: 5)
+        let ttyFirst = try XCTUnwrap(ttyPage.tracks.first)
+        XCTAssertFalse(ttyFirst.album.isEmpty, "XmlyClient.album must backfill album title on tracks")
+        XCTAssertFalse(ttyFirst.artist.isEmpty)
+        let ttyResolved = try await tingyou.resolve(track: ttyFirst, albumTotal: ttyPage.total)
+        try await verifyStreamHead(ttyResolved)
+
+        // Legacy PlaySession track with empty album & artist must be enriched via AppContainer
+        let legacyTrack = try Track(
+            rawId: ttyFirst.id,
+            title: ttyFirst.title,
+            artist: "",
+            album: "",
+            albumId: "129777333",
+            duration: ttyFirst.duration,
+            orderNo: 1,
+            officialPosition: 1,
+            isPaid: true
+        )
+        let enriched = await container.enrichTrackAlbumMetadataIfNeeded(legacyTrack)
+        XCTAssertTrue(enriched.track.album.contains("灵境行者"))
+        XCTAssertGreaterThan(enriched.albumTotal, 2000)
+        let legacyResolved = try await tingyou.resolve(track: enriched.track, albumTotal: enriched.albumTotal)
+        try await verifyStreamHead(legacyResolved)
+
+        // 2. 有声的紫襟版 (69486129): early episode ("灵境行者-第001集 礼物【...】") + mid episode ("第450集 硬指标（2）【...】")
+        let zjPage1 = try await xmly.album(albumId: "69486129", page: 1, pageSize: 5)
+        let zjEp1 = try XCTUnwrap(zjPage1.tracks.first(where: { $0.title.contains("第001集") }))
+        XCTAssertFalse(zjEp1.album.isEmpty)
+        let zjResolved1 = try await tingyou.resolve(track: zjEp1, albumTotal: zjPage1.total)
+        try await verifyStreamHead(zjResolved1)
+
+        // Unenriched single track fallback ("灵境行者-第001集 ...") without album metadata must still succeed
+        let freshTingyou = TingyouClient()
+        let rawZjEp1 = try Track(
+            rawId: zjEp1.id,
+            title: zjEp1.title,
+            artist: zjEp1.artist,
+            album: "",
+            albumId: "69486129",
+            duration: zjEp1.duration,
+            orderNo: zjEp1.orderNo,
+            officialPosition: zjEp1.officialPosition,
+            isPaid: true
+        )
+        let rawZjResolved = try await freshTingyou.resolve(track: rawZjEp1, albumTotal: zjPage1.total)
+        try await verifyStreamHead(rawZjResolved)
+
+        // Mid episode whose title doesn't even contain "灵境行者" ("第450集 硬指标（2）【搜新书：...】")
+        let zjPage10 = try await xmly.album(albumId: "69486129", page: 10, pageSize: 50)
+        let zjEp450 = try XCTUnwrap(zjPage10.tracks.first)
+        XCTAssertFalse(zjEp450.album.isEmpty)
+        let zjResolved450 = try await tingyou.resolve(track: zjEp450, albumTotal: zjPage10.total)
+        try await verifyStreamHead(zjResolved450)
+
+        // 3. 粤语版 (79873226): numeric-prefix episode ("灵境行者（粤语版）0001-礼物")
+        let cantoPage = try await xmly.album(albumId: "79873226", page: 1, pageSize: 5)
+        let cantoEp1 = try XCTUnwrap(cantoPage.tracks.first(where: { $0.title.contains("0001") }))
+        XCTAssertFalse(cantoEp1.album.isEmpty)
+        let cantoResolved = try await tingyou.resolve(track: cantoEp1, albumTotal: cantoPage.total)
+        try await verifyStreamHead(cantoResolved)
+    }
+
+    func testLiveMultiGenreMatchingAcrossDiverseAudiobooks() async throws {
+        let xmly = XmlyClient()
+        let tingyou = TingyouClient()
+
+        // 覆盖 6 类易错典型专辑：残缺重复源翻页、书名号+卷次、评书续作防误配、热门书淹没演播反查、系列分卷隔离
+        let cases: [(albumId: String, label: String, expectedTellerSubstr: String, requireCloseDuration: Bool)] = [
+            ("61310701", "凡人修仙传(光合积木完整版)", "光合积木", true),
+            ("9724463", "《剑来》上(大斌)", "大斌", false),
+            ("21981646", "《诛仙》全篇(北冥有声)", "北冥", true),
+            ("2677356", "白眉大侠(单田芳400回)", "单田芳", true),
+            ("3544633", "盗墓笔记(周建龙1-8部)", "TME", true),
+            ("59325711", "鬼吹灯1合集(有声的紫襟)", "紫襟", true),
+        ]
+
+        for item in cases {
+            let page = try await xmly.album(albumId: item.albumId, page: 1, pageSize: 5)
+            let track = try XCTUnwrap(page.tracks.dropFirst(1).first ?? page.tracks.first)
+            let detail = try await tingyou.resolveDetailed(track: track, albumTotal: page.total)
+            XCTAssertTrue(detail.audio.url.hasPrefix("https://"), "\(item.label) should resolve valid https URL")
+            let people = detail.album.teller + " " + detail.album.title
+            XCTAssertTrue(
+                people.contains(item.expectedTellerSubstr),
+                "\(item.label) expected '\(item.expectedTellerSubstr)', got album='\(detail.album.title)' teller='\(detail.album.teller)'"
+            )
+            XCTAssertFalse(TingyouMatcher.isDirtyChapterTitle(detail.chapter.title), "\(item.label) matched dirty chapter")
+            if item.requireCloseDuration && track.duration > 30 && detail.chapter.duration > 0 {
+                XCTAssertLessThanOrEqual(
+                    abs(detail.chapter.duration - track.duration),
+                    20,
+                    "\(item.label) duration mismatch: ty=\(detail.chapter.duration)s vs xm=\(track.duration)s (ch='\(detail.chapter.title)')"
+                )
+            }
+        }
+    }
 }

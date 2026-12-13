@@ -12,7 +12,7 @@ PROJ_DIR.mkdir(parents=True, exist_ok=True)
 SCHEME_DIR.mkdir(parents=True, exist_ok=True)
 
 MARKETING_VERSION = os.environ.get("XMPRO_VERSION", "0.1.24")
-BUILD_NUMBER = os.environ.get("XMPRO_BUILD", "38")
+BUILD_NUMBER = os.environ.get("XMPRO_BUILD", "39")
 
 
 def uid(seed: str) -> str:

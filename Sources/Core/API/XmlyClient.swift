@@ -370,6 +370,32 @@ public final class XmlyClient: QuotaSource {
                 total: parsedAlbum.total
             )
         }
+        // `/mobile/v1/album/track/v2` 的分集对象通常不含 albumTitle，统一将专辑名/主播/封面回填到每条 Track
+        if !parsedAlbum.title.isEmpty || !parsedAlbum.artist.isEmpty || parsedAlbum.coverUrl != nil {
+            tracks = tracks.map { t in
+                guard t.album.isEmpty || t.artist.isEmpty || t.coverUrl == nil || t.artistUid == nil else {
+                    return t
+                }
+                return (try? Track(
+                    rawId: t.id,
+                    title: t.title,
+                    artist: t.artist.isEmpty ? parsedAlbum.artist : t.artist,
+                    artistUid: t.artistUid ?? parsedAlbum.artistUid,
+                    album: t.album.isEmpty ? parsedAlbum.title : t.album,
+                    albumId: t.albumKey.isEmpty ? parsedAlbum.id : t.albumKey,
+                    duration: t.duration,
+                    orderNo: t.orderNo,
+                    episode: t.episode,
+                    officialPosition: t.officialPosition,
+                    direction: t.direction,
+                    audioExt: t.audioExt,
+                    isPaid: t.isPaid,
+                    isAuthorized: t.isAuthorized,
+                    coverUrl: t.coverUrl ?? parsedAlbum.coverUrl,
+                    intro: t.intro
+                )) ?? t
+            }
+        }
         return AlbumPage(album: parsedAlbum, tracks: tracks, page: page, pageSize: pageSize, total: totalCount)
     }
 
@@ -896,12 +922,14 @@ public final class XmlyClient: QuotaSource {
         let isAuthorized = raw["isAuthorized"] as? Bool
         let direction = (raw["direction"] as? NSNumber)?.intValue ?? 0
         let ext = (raw["ext"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let uidRaw = stringVal(raw["uid"] ?? raw["anchorUid"] ?? raw["anchorId"])
+        let userInfo = raw["userInfo"] as? [String: Any]
+        let artist = stringVal(raw["nickname"] ?? userInfo?["nickname"] ?? raw["artist"])
+        let uidRaw = stringVal(raw["uid"] ?? raw["anchorUid"] ?? raw["anchorId"] ?? userInfo?["uid"])
         let artistUid = (try? XmlyIdentifiers.identifier(uidRaw))
         return try? Track(
             rawId: id,
             title: stringVal(raw["title"]),
-            artist: stringVal(raw["nickname"]),
+            artist: artist,
             artistUid: artistUid,
             album: stringVal(raw["albumTitle"] ?? raw["album_title"]),
             albumId: resolvedAlbum,

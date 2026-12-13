@@ -603,6 +603,7 @@ public final class MainViewModel: ObservableObject {
         // Aggressive memory trim for iOS background audio (Jetsam protection)
         player.setBackgroundMode(true)
         container.sourceRouter.purgeCaches(keepingAlbumKey: playingTrack?.albumKey)
+        container.clearAlbumMetadataCache(keepingAlbumKey: playingTrack?.albumKey)
         danmakuCache.removeAll()
         danmakuEntries = []
         if !commentsOpen {
@@ -1551,7 +1552,7 @@ public final class MainViewModel: ObservableObject {
                    let page = try? await client.albumPageWith(albumId: requested.albumKey, trackId: requested.id, hintOrdinal: hint),
                    let located = page.tracks.first(where: { $0.id == requested.id }) {
                     selection = QueueSelection(page.tracks, albumId: requested.albumKey, total: page.total)
-                    track = located
+                    track = mergeTrackMetadata(primary: located, fallback: requested)
                 } else {
                     selection = QueueSelection(single: requested)
                 }
@@ -1633,7 +1634,8 @@ public final class MainViewModel: ObservableObject {
                     }
                 }
 
-                playingTrack = resolvedTrack.albumKey.isEmpty && !track.albumKey.isEmpty ? track : resolvedTrack
+                let finalTrack = mergeTrackMetadata(primary: resolvedTrack, fallback: track)
+                playingTrack = finalTrack
                 playingQuality = qualityLabel
                 playingSourceProvider = resolvedProvider
                 refreshSourceHealth()
@@ -1641,7 +1643,7 @@ public final class MainViewModel: ObservableObject {
                 progress.positionMs = startMs
                 pendingTrackId = nil
                 playbackResolving = false
-                let subtitle = [resolvedTrack.album, resolvedTrack.artist].filter { !$0.isEmpty }.joined(separator: " · ")
+                let subtitle = [finalTrack.album, finalTrack.artist].filter { !$0.isEmpty }.joined(separator: " · ")
 
                 if let failoverNotice {
                     let now = Date()
@@ -1655,11 +1657,11 @@ public final class MainViewModel: ObservableObject {
                 player.start(
                     url: finalUrl,
                     headers: finalHeaders,
-                    title: resolvedTrack.title,
+                    title: finalTrack.title,
                     artist: subtitle,
-                    album: resolvedTrack.album,
-                    artworkUrl: resolvedTrack.coverUrl,
-                    mediaId: resolvedTrack.id,
+                    album: finalTrack.album,
+                    artworkUrl: finalTrack.coverUrl,
+                    mediaId: finalTrack.id,
                     durationMs: durMs,
                     startPositionMs: startMs
                 )
@@ -1737,7 +1739,12 @@ public final class MainViewModel: ObservableObject {
 
             case .tingyou:
                 do {
-                    let res = try await container.sourceRouter.tingyou.resolve(track: track, albumTotal: albumTotal)
+                    let enrichedForMatch = await enrichTrackAlbumMetadataIfNeeded(track)
+                    let resolvedAlbumTotal = max(albumTotal, enrichedForMatch.albumTotal)
+                    let res = try await container.sourceRouter.tingyou.resolve(
+                        track: enrichedForMatch.track,
+                        albumTotal: resolvedAlbumTotal
+                    )
                     container.sourceRouter.health.recordSuccess(.tingyou)
                     let reason: String?
                     if let primaryFailure {
@@ -1779,6 +1786,74 @@ public final class MainViewModel: ObservableObject {
             }
         }
         throw lastError ?? XmlyError("network", "音频解析失败")
+    }
+
+    /// 合并主备 Track 元信息，避免喜马拉雅 `baseInfo` 缺失 `orderNo`/`officialPosition`/`nickname` 时抹掉原有分集序号与主播信息。
+    private func mergeTrackMetadata(primary: Track, fallback: Track) -> Track {
+        (try? Track(
+            rawId: primary.id,
+            title: primary.title.isEmpty ? fallback.title : primary.title,
+            artist: primary.artist.isEmpty ? fallback.artist : primary.artist,
+            artistUid: primary.artistUid ?? fallback.artistUid,
+            album: primary.album.isEmpty ? fallback.album : primary.album,
+            albumId: primary.albumKey.isEmpty ? fallback.albumKey : primary.albumKey,
+            duration: primary.duration > 0 ? primary.duration : fallback.duration,
+            orderNo: primary.orderNo ?? fallback.orderNo,
+            episode: primary.episode ?? fallback.episode,
+            officialPosition: primary.officialPosition ?? fallback.officialPosition,
+            direction: primary.direction != 0 ? primary.direction : fallback.direction,
+            audioExt: primary.audioExt ?? fallback.audioExt,
+            isPaid: primary.isPaid ?? fallback.isPaid,
+            isAuthorized: primary.isAuthorized ?? fallback.isAuthorized,
+            coverUrl: primary.coverUrl ?? fallback.coverUrl,
+            intro: primary.intro.isEmpty ? fallback.intro : primary.intro
+        )) ?? primary
+    }
+
+    /// 在使用听友备用源匹配前，若当前 Track 缺少专辑名或主播名（例如旧持久化会话或部分单集入口），自动按 albumKey 补齐真实专辑名与总集数。
+    private func enrichTrackAlbumMetadataIfNeeded(_ track: Track) async -> (track: Track, albumTotal: Int) {
+        let aid = track.albumKey
+        guard !aid.isEmpty else { return (track, 0) }
+        var current = track
+        var total = 0
+        // 1. 优先从内存已知数据（订阅/队列/历史）零耗时补齐
+        if current.album.isEmpty || current.artist.isEmpty {
+            if let sub = subscriptions.first(where: { $0.album.id == aid }) {
+                current = AppContainer.fillMissingAlbumMetadata(
+                    on: current,
+                    title: sub.album.title,
+                    artist: sub.album.artist,
+                    artistUid: sub.album.artistUid,
+                    coverUrl: sub.album.coverUrl
+                )
+                total = max(total, sub.album.total)
+            }
+            if let sibling = queueAll.first(where: { $0.albumKey == aid && (!$0.album.isEmpty || !$0.artist.isEmpty) }) {
+                current = AppContainer.fillMissingAlbumMetadata(
+                    on: current,
+                    title: sibling.album,
+                    artist: sibling.artist,
+                    artistUid: sibling.artistUid,
+                    coverUrl: sibling.coverUrl
+                )
+                total = max(total, queueAlbumTotal)
+            }
+            if let hist = history.first(where: { $0.track.albumKey == aid && (!$0.track.album.isEmpty || !$0.track.artist.isEmpty) }) {
+                current = AppContainer.fillMissingAlbumMetadata(
+                    on: current,
+                    title: hist.track.album,
+                    artist: hist.track.artist,
+                    artistUid: hist.track.artistUid,
+                    coverUrl: hist.track.coverUrl
+                )
+            }
+        }
+        if !current.album.isEmpty && !current.artist.isEmpty {
+            return (current, total)
+        }
+        // 2. 通过容器级带缓存的公开只读专辑接口补齐（不碰 VIP 鉴权）
+        let remote = await container.enrichTrackAlbumMetadataIfNeeded(current)
+        return (remote.track, max(total, remote.albumTotal))
     }
 
     private func resolveXimalayaWithRetry(
@@ -1907,6 +1982,7 @@ public final class MainViewModel: ObservableObject {
     public func resetSourceHealth() {
         container.sourceRouter.health.reset()
         container.sourceRouter.purgeCaches()
+        container.clearAlbumMetadataCache()
         refreshSourceHealth()
         showToast("已重置播放源健康状态与匹配缓存")
     }

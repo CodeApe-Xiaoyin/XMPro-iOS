@@ -15,6 +15,18 @@ public final class AppContainer {
     @MainActor private var claiming = false
     @MainActor private var retryClaimAfterByAccount: [String: Date] = [:]
 
+    private struct AlbumMetadataEntry {
+        let title: String
+        let artist: String
+        let artistUid: String?
+        let coverUrl: String?
+        let total: Int
+        let cachedAt: Date
+    }
+    private let albumMetadataLock = NSLock()
+    private var albumMetadataCache: [String: AlbumMetadataEntry] = [:]
+    private static let maxAlbumMetadataCacheEntries = 64
+
     private let defaults: UserDefaults
     private let activeAccountKey = "xmpro.activeAccount"
     private let deviceIdKey = "xmpro.deviceId"
@@ -62,6 +74,16 @@ public final class AppContainer {
     public func resetConnections() {
         http.resetConnections()
         sourceRouter.resetConnections()
+    }
+
+    public func clearAlbumMetadataCache(keepingAlbumKey: String? = nil) {
+        albumMetadataLock.withLock {
+            if let keepingAlbumKey, !keepingAlbumKey.isEmpty, let kept = albumMetadataCache[keepingAlbumKey] {
+                albumMetadataCache = [keepingAlbumKey: kept]
+            } else {
+                albumMetadataCache.removeAll()
+            }
+        }
     }
 
     /// 离线下载专用的多源负载均衡解析：账号未登录或触发风控时自动无缝切至听友备用源。
@@ -116,7 +138,8 @@ public final class AppContainer {
                 }
             case .tingyou:
                 do {
-                    let res = try await sourceRouter.tingyou.resolve(track: track, albumTotal: 0)
+                    let enriched = await enrichTrackAlbumMetadataIfNeeded(track)
+                    let res = try await sourceRouter.tingyou.resolve(track: enriched.track, albumTotal: enriched.albumTotal)
                     sourceRouter.health.recordSuccess(.tingyou)
                     return res
                 } catch is CancellationError {
@@ -138,6 +161,91 @@ public final class AppContainer {
             }
         }
         throw lastError ?? XmlyError("network", "音频解析失败")
+    }
+
+    /// 当 Track 缺少专辑名或主播名（例如旧持久化会话、离线下载或分集接口未返回 albumTitle）时，
+    /// 通过有界内存缓存 + 公开只读专辑接口补齐真实专辑元信息，提升听友备用源匹配准确率。
+    public func enrichTrackAlbumMetadataIfNeeded(_ track: Track) async -> (track: Track, albumTotal: Int) {
+        let aid = track.albumKey
+        guard !aid.isEmpty else { return (track, 0) }
+
+        if let cached: AlbumMetadataEntry = albumMetadataLock.withLock({ albumMetadataCache[aid] }) {
+            let filled = Self.fillMissingAlbumMetadata(
+                on: track,
+                title: cached.title,
+                artist: cached.artist,
+                artistUid: cached.artistUid,
+                coverUrl: cached.coverUrl
+            )
+            return (filled, cached.total)
+        }
+
+        guard track.album.isEmpty || track.artist.isEmpty else {
+            return (track, 0)
+        }
+
+        guard let page = try? await XmlyClient(http: http).album(albumId: aid, page: 1, pageSize: 1) else {
+            return (track, 0)
+        }
+        let meta = page.album
+        if !meta.title.isEmpty || !meta.artist.isEmpty || page.total > 0 {
+            let entry = AlbumMetadataEntry(
+                title: meta.title,
+                artist: meta.artist,
+                artistUid: meta.artistUid,
+                coverUrl: meta.coverUrl,
+                total: page.total,
+                cachedAt: Date()
+            )
+            albumMetadataLock.withLock {
+                if albumMetadataCache.count >= Self.maxAlbumMetadataCacheEntries,
+                   albumMetadataCache[aid] == nil,
+                   let oldest = albumMetadataCache.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
+                    albumMetadataCache.removeValue(forKey: oldest)
+                }
+                albumMetadataCache[aid] = entry
+            }
+        }
+        let filled = Self.fillMissingAlbumMetadata(
+            on: track,
+            title: meta.title,
+            artist: meta.artist,
+            artistUid: meta.artistUid,
+            coverUrl: meta.coverUrl
+        )
+        return (filled, page.total)
+    }
+
+    public static func fillMissingAlbumMetadata(
+        on t: Track,
+        title: String,
+        artist: String,
+        artistUid: String? = nil,
+        coverUrl: String? = nil
+    ) -> Track {
+        let needsAlbum = t.album.isEmpty && !title.isEmpty
+        let needsArtist = t.artist.isEmpty && !artist.isEmpty
+        let needsUid = t.artistUid == nil && artistUid != nil
+        let needsCover = t.coverUrl == nil && coverUrl != nil
+        guard needsAlbum || needsArtist || needsUid || needsCover else { return t }
+        return (try? Track(
+            rawId: t.id,
+            title: t.title,
+            artist: needsArtist ? artist : t.artist,
+            artistUid: t.artistUid ?? artistUid,
+            album: needsAlbum ? title : t.album,
+            albumId: t.albumKey,
+            duration: t.duration,
+            orderNo: t.orderNo,
+            episode: t.episode,
+            officialPosition: t.officialPosition,
+            direction: t.direction,
+            audioExt: t.audioExt,
+            isPaid: t.isPaid,
+            isAuthorized: t.isAuthorized,
+            coverUrl: t.coverUrl ?? coverUrl,
+            intro: t.intro
+        )) ?? t
     }
 
     public func isAccountInCooldown(_ identity: String?, nowMs: Int64 = ServerClock.shared.now()) -> Bool {

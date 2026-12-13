@@ -54,7 +54,7 @@ private final class AlbumDetailLoader: ObservableObject {
             let bestIntro = page1.album.intro.isEmpty ? (seed?.intro ?? "") : page1.album.intro
             let resolvedTotal = max(page1.total, page1.tracks.count)
 
-            album = (try? Album(
+            let resolvedAlbum = (try? Album(
                 rawId: albumId,
                 title: bestTitle,
                 artist: bestArtist,
@@ -63,8 +63,9 @@ private final class AlbumDetailLoader: ObservableObject {
                 coverUrl: bestCover,
                 total: resolvedTotal
             )) ?? page1.album
+            album = resolvedAlbum
 
-            tracks = page1.tracks
+            tracks = Self.enrichTracks(page1.tracks, with: resolvedAlbum)
             total = resolvedTotal
             loadedPages = [1]
             rangeStart = 1
@@ -128,7 +129,7 @@ private final class AlbumDetailLoader: ObservableObject {
                 var merged = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
                 for (p, items) in fetched {
                     loadedPages.insert(p)
-                    for t in items { merged[t.id] = t }
+                    for t in Self.enrichTracks(items, with: album) { merged[t.id] = t }
                 }
                 tracks = merged.values.sorted { a, b in
                     let pa = a.officialPosition ?? a.orderNo ?? Int.max
@@ -174,7 +175,7 @@ private final class AlbumDetailLoader: ObservableObject {
                 var merged = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
                 for (p, items) in fetched {
                     loadedPages.insert(p)
-                    for t in items { merged[t.id] = t }
+                    for t in Self.enrichTracks(items, with: album) { merged[t.id] = t }
                 }
                 tracks = merged.values.sorted { a, b in
                     let pa = a.officialPosition ?? a.orderNo ?? Int.max
@@ -191,6 +192,34 @@ private final class AlbumDetailLoader: ObservableObject {
             if seq == loadSeq {
                 loading = false
             }
+        }
+    }
+    private static func enrichTracks(_ list: [Track], with album: Album?) -> [Track] {
+        guard let album, !album.title.isEmpty || !album.artist.isEmpty || album.coverUrl != nil else {
+            return list
+        }
+        return list.map { t in
+            guard t.album.isEmpty || t.artist.isEmpty || t.coverUrl == nil || t.artistUid == nil else {
+                return t
+            }
+            return (try? Track(
+                rawId: t.id,
+                title: t.title,
+                artist: t.artist.isEmpty ? album.artist : t.artist,
+                artistUid: t.artistUid ?? album.artistUid,
+                album: t.album.isEmpty ? album.title : t.album,
+                albumId: t.albumKey.isEmpty ? album.id : t.albumKey,
+                duration: t.duration,
+                orderNo: t.orderNo,
+                episode: t.episode,
+                officialPosition: t.officialPosition,
+                direction: t.direction,
+                audioExt: t.audioExt,
+                isPaid: t.isPaid,
+                isAuthorized: t.isAuthorized,
+                coverUrl: t.coverUrl ?? album.coverUrl,
+                intro: t.intro
+            )) ?? t
         }
     }
 }
