@@ -272,6 +272,12 @@ public final class MainViewModel: ObservableObject {
     private var lastSyncAt: Date = .distantPast
     private var recoveryCount: Int = 0
     private var outroSkippedTrackId: String?
+    private var playingRequiresReward: Bool = false
+    private var playingRewardAccountIdentity: String?
+    private var playingMetadataDurationSec: Double = 0
+    private var pendingVipDebitSeconds: Double = 0
+    private var suspectedVoiceRiskControl: Bool = false
+    private var finishingTrackId: String?
     private var cancellables: Set<AnyCancellable> = []
     private var tickerTask: Task<Void, Never>?
     private var autoClaimTask: Task<Void, Never>?
@@ -443,6 +449,17 @@ public final class MainViewModel: ObservableObject {
         player.onTrackEnded = { [weak self] endedId in
             self?.handleTrackEnded(mediaId: endedId)
         }
+        player.onActualDurationObserved = { [weak self] mediaId, actualMs in
+            guard let self, self.playingTrack?.id == mediaId else { return }
+            if XmlyRewards.isSuspectedVoiceRestriction(
+                requiresReward: self.playingRequiresReward,
+                metadataDurationSec: self.playingMetadataDurationSec,
+                actualDurationMs: actualMs
+            ) {
+                self.suspectedVoiceRiskControl = true
+                self.pendingVipDebitSeconds = 0
+            }
+        }
         player.onRemoteNext = { [weak self] in
             Task { @MainActor in self?.nextTrack() }
         }
@@ -455,6 +472,7 @@ public final class MainViewModel: ObservableObject {
         player.onUserPause = { [weak self] in
             guard let self else { return }
             self.cancelPlaybackRequest()
+            self.flushVipListeningDebit(minSeconds: 15)
             self.syncProgress(force: true)
             self.saveCurrentSession()
         }
@@ -514,6 +532,7 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func onAppInactive() {
+        flushVipListeningDebit(minSeconds: 15)
         syncProgress(force: true)
         saveCurrentSession()
         container.flushStorage()
@@ -521,6 +540,7 @@ public final class MainViewModel: ObservableObject {
 
     public func onAppBackgrounded() {
         isInBackground = true
+        flushVipListeningDebit(minSeconds: 15)
         syncProgress(force: true)
         saveCurrentSession()
         container.flushStorage()
@@ -613,6 +633,13 @@ public final class MainViewModel: ObservableObject {
         }
 
         guard progress.isPlaying, let track = playingTrack else { return }
+
+        if playingRequiresReward && !playbackResolving && !suspectedVoiceRiskControl {
+            pendingVipDebitSeconds += 1.0
+            if pendingVipDebitSeconds >= 180 {
+                flushVipListeningDebit(minSeconds: 180)
+            }
+        }
 
         // Outro skip check
         let durMs = progress.durationMs
@@ -1461,6 +1488,8 @@ public final class MainViewModel: ObservableObject {
                 let finalUrl: URL
                 var resolvedTrack = track
                 var qualityLabel = "本地文件"
+                var trackRequiresReward = false
+                var trackRewardAccount: String? = nil
 
                 if let localUrl {
                     finalUrl = localUrl
@@ -1477,6 +1506,8 @@ public final class MainViewModel: ObservableObject {
                     finalUrl = url
                     resolvedTrack = resolved.track
                     qualityLabel = resolved.actualQuality
+                    trackRequiresReward = resolved.requiresReward
+                    trackRewardAccount = resolved.requiresReward ? resolved.accountIdentity : nil
                 }
 
                 guard seq == playSeq, !expireSleepTimerIfNeeded() else { return }
@@ -1484,7 +1515,10 @@ public final class MainViewModel: ObservableObject {
                 guard let index = nextQueue.firstIndex(where: { $0.id == track.id }) else {
                     throw XmlyError("queue_changed", "播放列表已更新，请重新选择")
                 }
-                if player.hasMedia(), playingTrack?.id != track.id { syncProgress(force: true) }
+                if player.hasMedia(), playingTrack?.id != track.id {
+                    flushVipListeningDebit(minSeconds: 15)
+                    syncProgress(force: true)
+                }
                 if let selection {
                     resetQueueTasks()
                     queueAll = selection.tracks
@@ -1495,6 +1529,11 @@ public final class MainViewModel: ObservableObject {
                 syncQueueRangeForIndex(index)
                 officialSkipSegment = segment
                 outroSkippedTrackId = nil
+                playingRequiresReward = trackRequiresReward
+                playingRewardAccountIdentity = trackRewardAccount
+                playingMetadataDurationSec = max(resolvedTrack.duration, track.duration)
+                suspectedVoiceRiskControl = false
+                pendingVipDebitSeconds = 0
                 trackStartedAtMs = ServerClock.shared.now()
                 let durMs = Int64(max(resolvedTrack.duration, track.duration) * 1000)
                 var startMs = max(0, resumePositionMs)
@@ -1602,23 +1641,95 @@ public final class MainViewModel: ObservableObject {
         }
     }
 
+    private func consumePendingVipDebit(minSeconds: Int) -> (identity: String, seconds: Int)? {
+        guard !suspectedVoiceRiskControl,
+              let identity = playingRewardAccountIdentity,
+              !identity.isEmpty,
+              identity != XmlyClient.anonymous else {
+            return nil
+        }
+        let whole = Int(floor(pendingVipDebitSeconds))
+        guard whole >= minSeconds else { return nil }
+        pendingVipDebitSeconds -= Double(whole)
+        return (identity, whole)
+    }
+
+    private func flushVipListeningDebit(minSeconds: Int) {
+        guard let batch = consumePendingVipDebit(minSeconds: minSeconds) else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.submitVipDebitBatch(identity: batch.identity, seconds: batch.seconds)
+        }
+    }
+
+    private func flushVipListeningDebitAsync(minSeconds: Int) async {
+        guard let batch = consumePendingVipDebit(minSeconds: minSeconds) else { return }
+        await submitVipDebitBatch(identity: batch.identity, seconds: batch.seconds)
+    }
+
+    private func submitVipDebitBatch(identity: String, seconds: Int) async {
+        do {
+            if let _ = try await container.reportListeningDebit(identity: identity, seconds: seconds) {
+                refreshAccounts()
+            }
+        } catch {
+            // 不重放结果不确定的扣时请求；刷新账号以同步可能触发的冷却状态
+            refreshAccounts()
+        }
+    }
+
     private func handleTrackEnded(mediaId: String?) {
-        guard let track = playingTrack, mediaId == track.id, !expireSleepTimerIfNeeded(), !playbackResolving else { return }
+        guard let track = playingTrack, mediaId == track.id, !expireSleepTimerIfNeeded(), !playbackResolving, finishingTrackId != track.id else { return }
+        // 官方音频流替换风控急停：防止 8 秒限制提示音播完后自动连播下一集滚雪球
+        if suspectedVoiceRiskControl || XmlyRewards.isSuspectedVoiceRestriction(
+            requiresReward: playingRequiresReward,
+            metadataDurationSec: playingMetadataDurationSec,
+            actualDurationMs: player.actualAssetDurationMs
+        ) {
+            suspectedVoiceRiskControl = true
+            pendingVipDebitSeconds = 0
+            player.endBackgroundTransition()
+            if let id = playingRewardAccountIdentity, !id.isEmpty, id != XmlyClient.anonymous {
+                container.recordRateLimit(identity: id, retryAfter: 24 * 3600)
+                refreshAccounts()
+            }
+            showToast("检测到官方限制提示音，已停止连播并进入 24 小时冷却保护")
+            return
+        }
+
         syncProgress(force: true)
         saveCurrentSession()
         if sleepRemainingTracks > 0 {
             sleepRemainingTracks -= 1
             if sleepRemainingTracks == 0 {
+                flushVipListeningDebit(minSeconds: 15)
                 player.endBackgroundTransition()
                 showToast("定时已到，已暂停播放")
                 return
             }
         }
-        if queueLoopMode == .repeatOne {
-            startTrack(track, resumePositionMs: 0, resetRecovery: true)
-            return
+        let repeatCurrent = (queueLoopMode == .repeatOne)
+        let finishedTrackId = track.id
+        let seqAtEnd = playSeq
+        finishingTrackId = finishedTrackId
+        player.beginBackgroundTransition()
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.finishingTrackId == finishedTrackId { self.finishingTrackId = nil }
+            }
+            // 先完成上一集听时上报（返回精确新余额并刷新缓存），再无缝解析下一集
+            await self.flushVipListeningDebitAsync(minSeconds: 15)
+            guard self.playSeq == seqAtEnd, self.playingTrack?.id == finishedTrackId, !self.playbackResolving else {
+                self.player.endBackgroundTransition()
+                return
+            }
+            if repeatCurrent {
+                self.startTrack(track, resumePositionMs: 0, resetRecovery: true)
+            } else {
+                self.moveInQueue(by: 1, automatic: true)
+            }
         }
-        moveInQueue(by: 1, automatic: true)
     }
 
     public func togglePlayback() {
@@ -1632,6 +1743,7 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func stopPlayback() {
+        flushVipListeningDebit(minSeconds: 15)
         syncProgress(force: true)
         resetPlayback()
         container.savePlaySession(nil)
@@ -1655,6 +1767,11 @@ public final class MainViewModel: ObservableObject {
         playingQuality = ""
         officialSkipSegment = nil
         outroSkippedTrackId = nil
+        playingRequiresReward = false
+        playingRewardAccountIdentity = nil
+        playingMetadataDurationSec = 0
+        pendingVipDebitSeconds = 0
+        suspectedVoiceRiskControl = false
         queueAll = []
         queueIndex = 0
         queueAlbumId = ""
@@ -1836,6 +1953,7 @@ public final class MainViewModel: ObservableObject {
     }
 
     private func syncProgress(force: Bool) {
+        guard !suspectedVoiceRiskControl else { return }
         guard let track = playingTrack, player.currentMediaId == track.id else { return }
         let sec = Double(progress.positionMs) / 1000.0
         guard sec >= 1 || force else { return }

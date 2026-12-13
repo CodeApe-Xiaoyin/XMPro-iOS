@@ -10,8 +10,10 @@ public final class AudioPlayerService: NSObject, ObservableObject {
     @Published public private(set) var durationMs: Int64 = 0
     @Published public private(set) var currentMediaId: String?
     @Published public private(set) var lastError: (message: String, positionMs: Int64)?
+    public private(set) var actualAssetDurationMs: Int64 = 0
 
     public var onTrackEnded: ((String?) -> Void)?
+    public var onActualDurationObserved: ((String, Int64) -> Void)?
     public var onRemoteNext: (() -> Void)?
     public var onRemotePrevious: (() -> Void)?
     public var onRemoteToggle: (() -> Void)?
@@ -263,8 +265,14 @@ public final class AudioPlayerService: NSObject, ObservableObject {
             previous.cancelPendingSeeks()
             previous.asset.cancelLoading()
         }
+        actualAssetDurationMs = 0
 
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        var assetOptions: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: false]
+        if !url.isFileURL {
+            // 与极速版 baseInfo 签发保持同一 UA，避免向 CDN 发送 AppleCoreMedia (iPhone)
+            assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = ["User-Agent": XmlyHttp.liteUserAgent]
+        }
+        let asset = AVURLAsset(url: url, options: assetOptions)
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain
         item.preferredForwardBufferDuration = isInBackground ? 12.0 : 20.0
@@ -278,7 +286,12 @@ public final class AudioPlayerService: NSObject, ObservableObject {
                 case .readyToPlay:
                     let dur = observedItem.duration
                     if dur.isNumeric && dur.seconds.isFinite && dur.seconds > 0 {
-                        self.durationMs = Int64(dur.seconds * 1000)
+                        let actualMs = Int64(dur.seconds * 1000)
+                        self.actualAssetDurationMs = actualMs
+                        self.durationMs = actualMs
+                        if let mid = self.currentMediaId {
+                            self.onActualDurationObserved?(mid, actualMs)
+                        }
                     }
                     if self.pendingSeekMs > 0 {
                         self.seekTo(positionMs: self.pendingSeekMs)

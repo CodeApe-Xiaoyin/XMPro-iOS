@@ -154,6 +154,7 @@ public final class XmlyHttp {
             req.httpMethod = "GET"
             req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
             req.setValue("*/*", forHTTPHeaderField: "Accept")
+            req.setValue(Self.liteUserAgent, forHTTPHeaderField: "User-Agent")
             do {
                 let (_, response) = try await currentSession.data(for: req)
                 guard let http = response as? HTTPURLResponse,

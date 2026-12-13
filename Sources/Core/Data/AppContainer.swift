@@ -312,6 +312,39 @@ public final class AppContainer {
         }
     }
 
+    /// 真实上报 VIP 播放已消耗听时（`/lite-mobile/audi/func/v1/report`），避免长期“上报历史但 0 扣减”触发音频流替换风控。
+    @discardableResult
+    public func reportListeningDebit(identity: String, seconds: Int) async throws -> Quota? {
+        let amount = min(seconds, XmlyIdentifiers.maxUsageSeconds)
+        guard amount >= 1 else { return nil }
+        let nowMs = ServerClock.shared.now()
+        if let record = accountRecord(identity) {
+            let cooldownUntilMs = (record["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
+            if nowMs < cooldownUntilMs {
+                return nil
+            }
+        }
+        do {
+            let quota = try await client(identity).debit(
+                identity: identity,
+                seconds: amount,
+                operationId: UUID().uuidString.lowercased()
+            )
+            let today = XmlyRewards.beijingDayKey(ms: quota.checkedAtMs)
+            updateAccountRecord(identity) { record in
+                record["quota"] = quota.toDictionary()
+                record["rewardCheckedDay"] = today
+                record.removeValue(forKey: "quotaError")
+            }
+            return quota
+        } catch let error as XmlyError {
+            if error.code == "rate_limited" {
+                recordRateLimit(identity: identity, retryAfter: error.retryAfter ?? 3600)
+            }
+            throw error
+        }
+    }
+
     private func accountRecord(_ identity: String) -> [String: Any]? {
         (store.state()["accounts"] as? [String: Any])?[identity] as? [String: Any]
     }

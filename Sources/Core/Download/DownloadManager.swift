@@ -342,6 +342,10 @@ public final class DownloadManager: ObservableObject {
             throw XmlyError("invalid_media", "音频地址无效")
         }
         var request = URLRequest(url: url)
+        let hasUA = resolved.headers.keys.contains { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }
+        if !hasUA {
+            request.setValue(XmlyHttp.liteUserAgent, forHTTPHeaderField: "User-Agent")
+        }
         for (k, v) in resolved.headers {
             request.setValue(v, forHTTPHeaderField: k)
         }

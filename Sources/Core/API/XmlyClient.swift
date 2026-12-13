@@ -18,7 +18,8 @@ public final class XmlyClient: QuotaSource {
     public static let qualities = ["m4a_128", "m4a_64", "mp3_64", "mp3_32", "m4a_24"]
     public static let maxCommentPageSize = 30
     public static let parallelPageFetch = 4
-    private static let quotaCacheTtlMs: Int64 = 10 * 60 * 1000
+    /// 仅短窗口（45 秒）复用刚由 `report`/`config` 拿回来的精确余额，确保传给 `baseInfo` 的 `a1` 始终与服务端同步。
+    private static let quotaCacheTtlMs: Int64 = 45 * 1000
     private static let quotaCacheLock = NSLock()
     private static var quotaCache: [String: Quota] = [:]
 
@@ -55,6 +56,13 @@ public final class XmlyClient: QuotaSource {
         Self.quotaCacheLock.lock()
         Self.quotaCache[identity] = quota
         Self.quotaCacheLock.unlock()
+    }
+
+    private func cachedNewDeviceFlag() -> Bool {
+        Self.quotaCacheLock.lock()
+        let flag = Self.quotaCache[identity]?.newDevice ?? false
+        Self.quotaCacheLock.unlock()
+        return flag
     }
 
     public let http: XmlyHttp
@@ -170,14 +178,14 @@ public final class XmlyClient: QuotaSource {
 
     public func skipSegment(albumId: String) async throws -> AlbumSkipSegment? {
         let id = try XmlyIdentifiers.identifier(albumId)
-        let cookie = mainAppCookie() ?? Self.anonymousMainAppCookie
+        // 跳过头尾属于公开推荐接口，统一使用匿名 Cookie，避免携带真实 token 以主站 9.5.1 + iOS UA 与极速版登录态冲突
         let payload = try await http.get(
             origin: mobile,
             path: "/mobile-settings/v1/skipsegment/get/\(ServerClock.shared.now())",
             query: ["albumId": id, "isShowRecommend": "true"],
             headers: [
                 "User-Agent": Self.mainAppUA,
-                "Cookie": cookie,
+                "Cookie": Self.anonymousMainAppCookie,
             ]
         )
         guard let data = payload["data"] as? [String: Any] else { return nil }
@@ -430,7 +438,7 @@ public final class XmlyClient: QuotaSource {
         let size = max(1, min(pageSize, Self.maxCommentPageSize))
         try paging(page: page, pageSize: size, maxPageSize: Self.maxCommentPageSize)
 
-        let cookie = mainAppCookie() ?? Self.anonymousMainAppCookie
+        // 评论/弹幕属于公开读接口，统一走匿名 Cookie，避免每切一集都用真实 token 发主站 9.5.1 + iOS UA 请求
         if let payload = try? await http.get(
             origin: mobile,
             path: "/comment-mobile/v1/track/comment",
@@ -441,7 +449,7 @@ public final class XmlyClient: QuotaSource {
             ],
             headers: [
                 "User-Agent": Self.mainAppUA,
-                "Cookie": cookie,
+                "Cookie": Self.anonymousMainAppCookie,
             ]
         ) {
             let commentNode = (payload["comment"] as? [String: Any]) ?? [:]
@@ -785,6 +793,8 @@ public final class XmlyClient: QuotaSource {
                 throw XmlyError("invalid_quota", "设备授权信息无效")
             }
             newDevice = (flag == "true")
+        } else {
+            newDevice = cachedNewDeviceFlag()
         }
         let remaining: Int
         if newDevice && data["availableListenDuration"] == nil {

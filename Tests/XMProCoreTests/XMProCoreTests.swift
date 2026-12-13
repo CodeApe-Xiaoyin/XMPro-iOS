@@ -197,6 +197,12 @@ final class XMProCoreTests: XCTestCase {
         XCTAssertEqual(XmlyRewards.rateLimitDelay(from: "操作过于频繁，请24小时后再试"), 24 * 3600)
         XCTAssertEqual(XmlyRewards.rateLimitDelay(from: "请求过于频繁，请稍后再试"), 3600)
         XCTAssertNil(XmlyRewards.rateLimitDelay(from: "今日已达领取上限"))
+
+        // Voice replacement risk-control detector (e.g. 6-minute VIP chapter replaced by 8s official restriction audio)
+        XCTAssertTrue(XmlyRewards.isSuspectedVoiceRestriction(requiresReward: true, metadataDurationSec: 360, actualDurationMs: 8_500))
+        XCTAssertFalse(XmlyRewards.isSuspectedVoiceRestriction(requiresReward: false, metadataDurationSec: 360, actualDurationMs: 8_500))
+        XCTAssertFalse(XmlyRewards.isSuspectedVoiceRestriction(requiresReward: true, metadataDurationSec: 30, actualDurationMs: 8_500))
+        XCTAssertFalse(XmlyRewards.isSuspectedVoiceRestriction(requiresReward: true, metadataDurationSec: 360, actualDurationMs: 355_000))
     }
 
     func testContainerDailyCapAndMidnightUnlockAndCooldownPersistence() throws {

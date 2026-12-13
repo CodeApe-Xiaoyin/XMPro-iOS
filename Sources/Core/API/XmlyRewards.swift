@@ -57,6 +57,15 @@ public final class XmlyRewards {
         return nil
     }
 
+    /// 检测 VIP 音频流是否被官方替换为短语音限制提示（如“24小时内暂无法播放该声音，请明天再试”）。
+    public static func isSuspectedVoiceRestriction(
+        requiresReward: Bool,
+        metadataDurationSec: Double,
+        actualDurationMs: Int64
+    ) -> Bool {
+        requiresReward && metadataDurationSec >= 60 && actualDurationMs > 0 && actualDurationMs <= 25_000
+    }
+
     private let client: XmlyClient
     public private(set) var lastError: String = ""
 
