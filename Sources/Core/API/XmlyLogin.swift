@@ -46,6 +46,10 @@ public actor XmlyLogin {
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 25
         config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpAdditionalHeaders = ["User-Agent": XmlyUserAgent.nativeAPI]
         self.session = URLSession(configuration: config)
     }
 
@@ -85,8 +89,6 @@ public actor XmlyLogin {
             let waitSec = ((180_000 - (now - last)) + 999) / 1000
             throw XmlyError("sms_cooldown", "请在 \(waitSec) 秒后重新发送短信", definitive: true)
         }
-        usedLots[lot] = now
-        lastSms[phoneHash] = now
         pending = nil
         let currentGen = generation
         let target = device.isEmpty ? deviceId : device
@@ -110,14 +112,17 @@ public actor XmlyLogin {
             "nonce": nonceVal,
             "fdsOtp": fdsJson,
         ]
+        usedLots[lot] = ServerClock.shared.now()
         _ = try await post(path: "mobile/sms/v3/send", device: target, values: values, operation: "sms_send")
+        let sentAt = ServerClock.shared.now()
+        lastSms[phoneHash] = sentAt
         if currentGen != generation {
             throw XmlyError("challenge_invalid", "短信验证已取消", definitive: true)
         }
         var randBytes = [UInt8](repeating: 0, count: 32)
         _ = SecRandomCopyBytes(kSecRandomDefault, 32, &randBytes)
         let id = XmlyCrypto.base64UrlNoPad(Data(randBytes))
-        pending = Pending(id: id, encryptedMobile: encrypted, deviceId: target, expiresAt: now + 600_000)
+        pending = Pending(id: id, encryptedMobile: encrypted, deviceId: target, expiresAt: sentAt + 600_000)
         return id
     }
 
@@ -253,11 +258,13 @@ public actor XmlyLogin {
         let attemptCount = (method == "GET") ? 4 : 1
         var lastError: Error?
         for attempt in 0..<attemptCount {
+            try Task.checkCancellation()
             do {
                 let (data, response) = try await session.data(for: req)
                 guard let http = response as? HTTPURLResponse else {
                     throw XmlyError("network_error", "登录连接失败或超时，请勿自动重发短信")
                 }
+                ServerClock.shared.observeDateHeader(http.value(forHTTPHeaderField: "Date"))
                 if data.count > Self.maxBytes {
                     throw XmlyError("response_too_large", "登录响应超出大小限制")
                 }
@@ -271,19 +278,25 @@ public actor XmlyLogin {
                 guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     throw XmlyError("invalid_response", "登录响应格式无效")
                 }
+                ServerClock.shared.observePayload(json)
                 return json
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                throw CancellationError()
             } catch let err as XmlyError {
                 if err.code != "http_error" || err.definitive || attempt == attemptCount - 1 {
                     throw err
                 }
                 lastError = err
             } catch {
+                if Task.isCancelled { throw CancellationError() }
                 if method != "GET" || attempt == attemptCount - 1 {
                     throw XmlyError("network_error", "登录连接失败或超时，请勿自动重发短信")
                 }
                 lastError = error
             }
-            try? await Task.sleep(nanoseconds: UInt64(500_000_000) << attempt)
+            try await Task.sleep(nanoseconds: UInt64(500_000_000) << attempt)
         }
         throw XmlyError("network_error", lastError?.localizedDescription ?? "登录连接失败或超时，请勿自动重发短信")
     }
@@ -297,7 +310,11 @@ public actor XmlyLogin {
             throw XmlyError("invalid_response", "登录响应状态无效")
         }
         if ret != "0" {
-            throw XmlyError("\(operation)_rejected", "登录请求未成功（错误码 \(ret)），请重新验证", definitive: true)
+            let serverMsg = [result["msg"] as? String, result["message"] as? String]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            let detail = serverMsg.map { "：\($0)" } ?? "，请重新验证"
+            throw XmlyError("\(operation)_rejected", "登录请求未成功（错误码 \(ret)）\(detail)", definitive: true)
         }
     }
 

@@ -15,6 +15,7 @@ private final class AlbumDetailLoader: ObservableObject {
 
     private var loadedPages: Set<Int> = []
     private var hasLoadedOnce = false
+    private var loadSeq: Int = 0
 
     func loadIfNeeded(albumId: String, seed: Album?, vm: MainViewModel) async {
         if let seed, album == nil {
@@ -27,6 +28,8 @@ private final class AlbumDetailLoader: ObservableObject {
     }
 
     func reload(albumId: String, seed: Album?, vm: MainViewModel) async {
+        loadSeq += 1
+        let seq = loadSeq
         loading = true
         error = nil
         do {
@@ -39,6 +42,7 @@ private final class AlbumDetailLoader: ObservableObject {
             }()
 
             let page1 = try await page1Req
+            guard seq == loadSeq else { return }
             let bestCover = page1.album.coverUrl
                 ?? seed?.coverUrl
                 ?? page1.tracks.first(where: { $0.coverUrl != nil })?.coverUrl
@@ -67,14 +71,20 @@ private final class AlbumDetailLoader: ObservableObject {
             rangeEnd = min(100, max(1, resolvedTotal))
 
             let hist = await historyReq
+            guard seq == loadSeq else { return }
             resume = hist.first(where: { $0.track.albumKey == albumId })
             if let local = vm.localPositions[albumId]?.max(by: { $0.at < $1.at }), local.at > (resume?.updatedAt ?? 0) {
                 resume = HistoryRecord(track: local.track, positionSeconds: local.positionSeconds, updatedAt: local.at)
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard seq == loadSeq else { return }
             self.error = error.localizedDescription
         }
-        loading = false
+        if seq == loadSeq {
+            loading = false
+        }
     }
 
     var visibleTracks: [Track] {
@@ -94,6 +104,7 @@ private final class AlbumDetailLoader: ObservableObject {
 
     func loadMoreTracks(step: Int = 50, albumId: String, vm: MainViewModel) {
         guard total > 0, rangeEnd < total, !loading, !loadingMore else { return }
+        let seq = loadSeq
         let nextEnd = min(total, rangeEnd + max(1, step))
         let firstPage = (rangeEnd) / XmlyIdentifiers.albumPageSize + 1
         let lastPage = (nextEnd - 1) / XmlyIdentifiers.albumPageSize + 1
@@ -107,19 +118,29 @@ private final class AlbumDetailLoader: ObservableObject {
             defer { self.loadingMore = false }
             do {
                 let client = try vm.container.client(vm.container.activeAccount)
-                var merged = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+                var fetched: [(Int, [Track])] = []
                 for p in missing {
                     let res = try await client.album(albumId: albumId, page: p)
+                    guard seq == loadSeq else { return }
+                    fetched.append((p, res.tracks))
+                }
+                guard seq == loadSeq else { return }
+                var merged = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+                for (p, items) in fetched {
                     loadedPages.insert(p)
-                    for t in res.tracks { merged[t.id] = t }
+                    for t in items { merged[t.id] = t }
                 }
                 tracks = merged.values.sorted { a, b in
                     let pa = a.officialPosition ?? a.orderNo ?? Int.max
                     let pb = b.officialPosition ?? b.orderNo ?? Int.max
-                    return pa < pb
+                    if pa != pb { return pa < pb }
+                    return a.id < b.id
                 }
                 rangeEnd = min(total, max(rangeEnd, nextEnd))
+            } catch is CancellationError {
+                return
             } catch {
+                guard seq == loadSeq else { return }
                 vm.showToast(error.localizedDescription)
             }
         }
@@ -137,25 +158,39 @@ private final class AlbumDetailLoader: ObservableObject {
         let missing = (firstPage...lastPage).filter { !loadedPages.contains($0) }
         guard !missing.isEmpty else { return }
 
+        loadSeq += 1
+        let seq = loadSeq
         Task {
             loading = true
             do {
                 let client = try vm.container.client(vm.container.activeAccount)
-                var merged = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+                var fetched: [(Int, [Track])] = []
                 for p in missing {
                     let res = try await client.album(albumId: albumId, page: p)
+                    guard seq == loadSeq else { return }
+                    fetched.append((p, res.tracks))
+                }
+                guard seq == loadSeq else { return }
+                var merged = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+                for (p, items) in fetched {
                     loadedPages.insert(p)
-                    for t in res.tracks { merged[t.id] = t }
+                    for t in items { merged[t.id] = t }
                 }
                 tracks = merged.values.sorted { a, b in
                     let pa = a.officialPosition ?? a.orderNo ?? Int.max
                     let pb = b.officialPosition ?? b.orderNo ?? Int.max
-                    return pa < pb
+                    if pa != pb { return pa < pb }
+                    return a.id < b.id
                 }
+            } catch is CancellationError {
+                return
             } catch {
+                guard seq == loadSeq else { return }
                 vm.showToast(error.localizedDescription)
             }
-            loading = false
+            if seq == loadSeq {
+                loading = false
+            }
         }
     }
 }

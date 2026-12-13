@@ -12,7 +12,7 @@ PROJ_DIR.mkdir(parents=True, exist_ok=True)
 SCHEME_DIR.mkdir(parents=True, exist_ok=True)
 
 MARKETING_VERSION = os.environ.get("XMPRO_VERSION", "0.1.24")
-BUILD_NUMBER = os.environ.get("XMPRO_BUILD", "35")
+BUILD_NUMBER = os.environ.get("XMPRO_BUILD", "36")
 
 
 def uid(seed: str) -> str:
@@ -23,19 +23,30 @@ swift_files = sorted(
     str(p.relative_to(ROOT))
     for p in (ROOT / "Sources").rglob("*.swift")
 )
+ui_test_files = sorted(
+    str(p.relative_to(ROOT))
+    for p in (ROOT / "Tests" / "XMProUITests").rglob("*.swift")
+) if (ROOT / "Tests" / "XMProUITests").exists() else []
 
 PROJECT_ID = uid("project:XMPro")
 MAIN_GROUP_ID = uid("group:main")
 SOURCES_GROUP_ID = uid("group:Sources")
 RESOURCES_GROUP_ID = uid("group:Resources")
 PRODUCTS_GROUP_ID = uid("group:Products")
+UITESTS_GROUP_ID = uid("group:XMProUITests")
 
 APP_PRODUCT_ID = uid("product:XMPro.app")
 APP_TARGET_ID = uid("target:XMPro")
+UITEST_PRODUCT_ID = uid("product:XMProUITests.xctest")
+UITEST_TARGET_ID = uid("target:XMProUITests")
+UITEST_DEP_ID = uid("dep:XMProUITests->XMPro")
+UITEST_PROXY_ID = uid("proxy:XMPro")
 
 SOURCES_PHASE_ID = uid("phase:sources")
 FRAMEWORKS_PHASE_ID = uid("phase:frameworks")
 RESOURCES_PHASE_ID = uid("phase:resources")
+UITEST_SOURCES_PHASE_ID = uid("phase:uitest:sources")
+UITEST_FRAMEWORKS_PHASE_ID = uid("phase:uitest:frameworks")
 
 PROJ_CONFIG_LIST_ID = uid("configlist:project")
 PROJ_DEBUG_ID = uid("config:project:debug")
@@ -45,6 +56,10 @@ TARGET_CONFIG_LIST_ID = uid("configlist:target")
 TARGET_DEBUG_ID = uid("config:target:debug")
 TARGET_RELEASE_ID = uid("config:target:release")
 
+UITEST_CONFIG_LIST_ID = uid("configlist:uitest")
+UITEST_DEBUG_ID = uid("config:uitest:debug")
+UITEST_RELEASE_ID = uid("config:uitest:release")
+
 ASSETS_FILE_ID = uid("file:Resources/Assets.xcassets")
 ASSETS_BUILD_ID = uid("build:Resources/Assets.xcassets")
 INFO_PLIST_ID = uid("file:Resources/Info.plist")
@@ -53,6 +68,8 @@ file_refs = []
 build_files = []
 source_build_ids = []
 source_file_ids = []
+uitest_build_ids = []
+uitest_file_ids = []
 
 for rel in swift_files:
     fid = uid(f"file:{rel}")
@@ -67,6 +84,19 @@ for rel in swift_files:
     source_build_ids.append(f'\t\t\t\t{bid} /* {name} in Sources */,')
     source_file_ids.append(f'\t\t\t\t{fid} /* {name} */,')
 
+for rel in ui_test_files:
+    fid = uid(f"file:{rel}")
+    bid = uid(f"build:{rel}")
+    name = os.path.basename(rel)
+    file_refs.append(
+        f'\t\t{fid} /* {name} */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "{name}"; path = "{rel}"; sourceTree = "<group>"; }};'
+    )
+    build_files.append(
+        f'\t\t{bid} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */; }};'
+    )
+    uitest_build_ids.append(f'\t\t\t\t{bid} /* {name} in Sources */,')
+    uitest_file_ids.append(f'\t\t\t\t{fid} /* {name} */,')
+
 file_refs.append(
     f'\t\t{ASSETS_FILE_ID} /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Resources/Assets.xcassets; sourceTree = "<group>"; }};'
 )
@@ -75,6 +105,9 @@ file_refs.append(
 )
 file_refs.append(
     f'\t\t{APP_PRODUCT_ID} /* XMPro.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = XMPro.app; sourceTree = BUILT_PRODUCTS_DIR; }};'
+)
+file_refs.append(
+    f'\t\t{UITEST_PRODUCT_ID} /* XMProUITests.xctest */ = {{isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = XMProUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; }};'
 )
 build_files.append(
     f'\t\t{ASSETS_BUILD_ID} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {ASSETS_FILE_ID} /* Assets.xcassets */; }};'
@@ -96,8 +129,25 @@ pbxproj = f"""// !$*UTF8*$!
 {chr(10).join(file_refs)}
 /* End PBXFileReference section */
 
+/* Begin PBXContainerItemProxy section */
+		{UITEST_PROXY_ID} /* PBXContainerItemProxy */ = {{
+			isa = PBXContainerItemProxy;
+			containerPortal = {PROJECT_ID} /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = {APP_TARGET_ID};
+			remoteInfo = XMPro;
+		}};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFrameworksBuildPhase section */
 		{FRAMEWORKS_PHASE_ID} /* Frameworks */ = {{
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		}};
+		{UITEST_FRAMEWORKS_PHASE_ID} /* Frameworks */ = {{
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -111,6 +161,7 @@ pbxproj = f"""// !$*UTF8*$!
 			isa = PBXGroup;
 			children = (
 				{SOURCES_GROUP_ID} /* Sources */,
+				{UITESTS_GROUP_ID} /* XMProUITests */,
 				{RESOURCES_GROUP_ID} /* Resources */,
 				{PRODUCTS_GROUP_ID} /* Products */,
 			);
@@ -122,6 +173,14 @@ pbxproj = f"""// !$*UTF8*$!
 {chr(10).join(source_file_ids)}
 			);
 			name = Sources;
+			sourceTree = "<group>";
+		}};
+		{UITESTS_GROUP_ID} /* XMProUITests */ = {{
+			isa = PBXGroup;
+			children = (
+{chr(10).join(uitest_file_ids)}
+			);
+			name = XMProUITests;
 			sourceTree = "<group>";
 		}};
 		{RESOURCES_GROUP_ID} /* Resources */ = {{
@@ -137,6 +196,7 @@ pbxproj = f"""// !$*UTF8*$!
 			isa = PBXGroup;
 			children = (
 				{APP_PRODUCT_ID} /* XMPro.app */,
+				{UITEST_PRODUCT_ID} /* XMProUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -161,6 +221,23 @@ pbxproj = f"""// !$*UTF8*$!
 			productReference = {APP_PRODUCT_ID} /* XMPro.app */;
 			productType = "com.apple.product-type.application";
 		}};
+		{UITEST_TARGET_ID} /* XMProUITests */ = {{
+			isa = PBXNativeTarget;
+			buildConfigurationList = {UITEST_CONFIG_LIST_ID} /* Build configuration list for PBXNativeTarget "XMProUITests" */;
+			buildPhases = (
+				{UITEST_SOURCES_PHASE_ID} /* Sources */,
+				{UITEST_FRAMEWORKS_PHASE_ID} /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				{UITEST_DEP_ID} /* PBXTargetDependency */,
+			);
+			name = XMProUITests;
+			productName = XMProUITests;
+			productReference = {UITEST_PRODUCT_ID} /* XMProUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		}};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -170,6 +247,11 @@ pbxproj = f"""// !$*UTF8*$!
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 1600;
+				TargetAttributes = {{
+					{UITEST_TARGET_ID} = {{
+						TestTargetID = {APP_TARGET_ID};
+					}};
+				}};
 			}};
 			buildConfigurationList = {PROJ_CONFIG_LIST_ID} /* Build configuration list for PBXProject "XMPro" */;
 			compatibilityVersion = "Xcode 14.0";
@@ -186,6 +268,7 @@ pbxproj = f"""// !$*UTF8*$!
 			projectRoot = "";
 			targets = (
 				{APP_TARGET_ID} /* XMPro */,
+				{UITEST_TARGET_ID} /* XMProUITests */,
 			);
 		}};
 /* End PBXProject section */
@@ -210,7 +293,23 @@ pbxproj = f"""// !$*UTF8*$!
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
+		{UITEST_SOURCES_PHASE_ID} /* Sources */ = {{
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+{chr(10).join(uitest_build_ids)}
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		}};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		{UITEST_DEP_ID} /* PBXTargetDependency */ = {{
+			isa = PBXTargetDependency;
+			target = {APP_TARGET_ID} /* XMPro */;
+			targetProxy = {UITEST_PROXY_ID} /* PBXContainerItemProxy */;
+		}};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		{PROJ_DEBUG_ID} /* Debug */ = {{
@@ -299,6 +398,38 @@ pbxproj = f"""// !$*UTF8*$!
 			}};
 			name = Release;
 		}};
+		{UITEST_DEBUG_ID} /* Debug */ = {{
+			isa = XCBuildConfiguration;
+			buildSettings = {{
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.teikengstudio.xmpro.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = XMPro;
+			}};
+			name = Debug;
+		}};
+		{UITEST_RELEASE_ID} /* Release */ = {{
+			isa = XCBuildConfiguration;
+			buildSettings = {{
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.teikengstudio.xmpro.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = XMPro;
+			}};
+			name = Release;
+		}};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -319,6 +450,15 @@ pbxproj = f"""// !$*UTF8*$!
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
+		}};
+		{UITEST_CONFIG_LIST_ID} /* Build configuration list for PBXNativeTarget "XMProUITests" */ = {{
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				{UITEST_DEBUG_ID} /* Debug */,
+				{UITEST_RELEASE_ID} /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
 		}};
 /* End XCConfigurationList section */
 	}};
@@ -352,6 +492,24 @@ xcscheme = f"""<?xml version="1.0" encoding="UTF-8"?>
          </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
+   <TestAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      shouldUseLaunchSchemeArgsEnv = "YES">
+      <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "{UITEST_TARGET_ID}"
+               BuildableName = "XMProUITests.xctest"
+               BlueprintName = "XMProUITests"
+               ReferencedContainer = "container:XMPro.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+      </Testables>
+   </TestAction>
    <LaunchAction
       buildConfiguration = "Release"
       selectedDebuggerIdentifier = ""

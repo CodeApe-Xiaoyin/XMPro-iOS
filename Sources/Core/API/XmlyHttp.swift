@@ -99,6 +99,9 @@ public final class XmlyHttp {
         responseLimit: Int = XmlyHttp.maxResponseBytes,
         headers: [String: String] = [:]
     ) async throws -> [String: Any] {
+        guard JSONSerialization.isValidJSONObject(json) else {
+            throw XmlyError("invalid_request", "请求参数包含无法序列化的无效数值", definitive: true)
+        }
         let data = try JSONSerialization.data(withJSONObject: json, options: [])
         let body = String(data: data, encoding: .utf8) ?? "{}"
         return try await execute(
@@ -149,6 +152,7 @@ public final class XmlyHttp {
         var current = urlString
         let currentSession = activeSession()
         for _ in 0..<4 {
+            if Task.isCancelled { return current }
             guard let url = URL(string: current) else { return current }
             var req = URLRequest(url: url)
             req.httpMethod = "GET"
@@ -159,15 +163,15 @@ public final class XmlyHttp {
                 let (_, response) = try await currentSession.data(for: req)
                 guard let http = response as? HTTPURLResponse,
                       (300...399).contains(http.statusCode),
-                      let location = http.value(forHTTPHeaderField: "Location"),
+                      let location = http.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !location.isEmpty else {
                     return current
                 }
-                if location.hasPrefix("http://") {
-                    current = "https://" + location.dropFirst("http://".count)
-                } else {
-                    current = location
+                guard let resolved = URL(string: location, relativeTo: url)?.absoluteURL.absoluteString,
+                      let safe = try? XmlyIdentifiers.mediaUri(resolved) else {
+                    return current
                 }
+                current = safe
             } catch {
                 return current
             }
@@ -192,6 +196,7 @@ public final class XmlyHttp {
             throw XmlyError("login_required", "签名请求需要登录", definitive: true)
         }
         for attempt in 0..<Self.maxAttempts {
+            try Task.checkCancellation()
             try await awaitCooldown(origin: origin)
             do {
                 let outcome = try await send(
@@ -213,6 +218,10 @@ public final class XmlyHttp {
                     retryAfterHeader: Self.parseRetryAfter(outcome.retryAfter),
                     readOnly: readOnly
                 )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                throw CancellationError()
             } catch is RetryableError {
                 if !readOnly || attempt == Self.maxAttempts - 1 {
                     throw XmlyError(
@@ -223,6 +232,7 @@ public final class XmlyHttp {
             } catch let error as XmlyError {
                 throw error
             } catch {
+                if Task.isCancelled { throw CancellationError() }
                 resetConnections()
                 if !readOnly || attempt == Self.maxAttempts - 1 {
                     throw XmlyError(
@@ -232,7 +242,7 @@ public final class XmlyHttp {
                 }
             }
             let delayNs: UInt64 = attempt == 0 ? 500_000_000 : 1_500_000_000
-            try? await Task.sleep(nanoseconds: delayNs)
+            try await Task.sleep(nanoseconds: delayNs)
         }
         throw XmlyError("network", "请求失败")
     }
@@ -256,8 +266,8 @@ public final class XmlyHttp {
         }
         if !query.isEmpty {
             var items = components.queryItems ?? []
-            for (k, v) in query {
-                items.append(URLQueryItem(name: k, value: v))
+            for k in query.keys.sorted() {
+                items.append(URLQueryItem(name: k, value: query[k]))
             }
             components.queryItems = items
         }
@@ -416,7 +426,7 @@ public final class XmlyHttp {
         if remaining > 2 {
             throw XmlyError("rate_limited", "请求过于频繁，请 \(Int(ceil(remaining))) 秒后重试", retryAfter: remaining, definitive: true)
         }
-        try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+        try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
     }
 
     public static func formEncode(_ value: String) -> String {

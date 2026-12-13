@@ -111,6 +111,9 @@ public final class AppStorage {
     }
 
     private func write(_ snapshot: [String: Any]) throws {
+        guard JSONSerialization.isValidJSONObject(snapshot) else {
+            throw StorageError("corrupt", "资料包含无法序列化的无效数值，未保存更改")
+        }
         let data = try JSONSerialization.data(withJSONObject: snapshot)
         guard data.count <= Self.maxStateBytes else {
             throw StorageError("too_large", "资料超过大小限制，未保存更改")

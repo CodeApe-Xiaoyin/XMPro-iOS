@@ -60,12 +60,24 @@ public enum Formatters {
         return "\(count)"
     }
 
+    private static let formatterLock = NSLock()
+    private static let checkedTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M-d HH:mm"
+        return f
+    }()
+    private static let dayHeaderFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy年M月d日"
+        return f
+    }()
+
     public static func checkedTime(_ ms: Int64) -> String {
         guard ms > 0 else { return "" }
         let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
-        let f = DateFormatter()
-        f.dateFormat = "M-d HH:mm"
-        return f.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return checkedTimeFormatter.string(from: date)
     }
 
     public static func dayHeader(_ ms: Int64) -> String {
@@ -74,9 +86,9 @@ public enum Formatters {
         let cal = Calendar.current
         if cal.isDateInToday(date) { return "今天" }
         if cal.isDateInYesterday(date) { return "昨天" }
-        let f = DateFormatter()
-        f.dateFormat = "yyyy年M月d日"
-        return f.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return dayHeaderFormatter.string(from: date)
     }
 
     public static func tiers(total: Int, step: Int = 100) -> [(start: Int, end: Int)] {

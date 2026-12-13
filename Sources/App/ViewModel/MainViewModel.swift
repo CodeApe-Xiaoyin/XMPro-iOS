@@ -259,6 +259,12 @@ public final class MainViewModel: ObservableObject {
     @Published public var commentsError: String?
     private var commentsPage: Int = 1
     private var commentsTrackNumber: String = ""
+    private var commentsGeneration: Int = 0
+    private var channelSeq: Int = 0
+    private var loadingMoreSubscriptions: Bool = false
+    private var loadingMoreUpdates: Bool = false
+    private var loadingMoreFavorites: Bool = false
+    private var backgroundedAt: Date?
     private var danmakuCache: [String: [DanmakuEntry]] = [:]
     private var queueAlbumId: String = ""
     private var queueGeneration = 0
@@ -540,6 +546,7 @@ public final class MainViewModel: ObservableObject {
 
     public func onAppBackgrounded() {
         isInBackground = true
+        backgroundedAt = Date()
         flushVipListeningDebit(minSeconds: 15)
         syncProgress(force: true)
         saveCurrentSession()
@@ -578,15 +585,22 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func onAppForegrounded() {
+        let wasBackgrounded = isInBackground
+        let awaySeconds = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         isInBackground = false
+        backgroundedAt = nil
         player.setBackgroundMode(false)
-        container.resetConnections()
+        if wasBackgrounded && awaySeconds >= 5 {
+            container.resetConnections()
+        }
         requestAutoClaim()
-        ImageCache.shared.notifyForegroundRestore()
+        if wasBackgrounded {
+            ImageCache.shared.notifyForegroundRestore()
+        }
         if let track = playingTrack, danmakuEnabled, danmakuEntries.isEmpty, playerOpen {
             prefetchDanmaku(trackNumber: track.number)
         }
-        if signedIn, Date().timeIntervalSince(lastForegroundHistorySyncAt) >= 30 {
+        if wasBackgrounded && signedIn, Date().timeIntervalSince(lastForegroundHistorySyncAt) >= 30 {
             lastForegroundHistorySyncAt = Date()
             Task { await refreshHistory() }
         }
@@ -749,7 +763,6 @@ public final class MainViewModel: ObservableObject {
     public func loadHome() async {
         homeLoading = true
         homeError = nil
-        container.resetConnections()
         do {
             let client = try container.client(container.activeAccount)
             let exp = XmlyExperience(client: client)
@@ -853,6 +866,8 @@ public final class MainViewModel: ObservableObject {
         if !force && selectedChannelId == pageId && selectedTabId == tabId && !sections.isEmpty {
             return
         }
+        channelSeq += 1
+        let seq = channelSeq
         selectedChannelId = pageId
         selectedTabId = tabId
         homeLoading = true
@@ -861,20 +876,26 @@ public final class MainViewModel: ObservableObject {
             let client = try container.client(container.activeAccount)
             let exp = XmlyExperience(client: client)
             var content = try await exp.home(pageId: pageId, tabId: tabId)
+            guard seq == channelSeq else { return }
             if tabId == nil, let firstTab = content.tabs.first {
                 selectedTabId = firstTab.tabId
                 if let subContent = try? await exp.home(pageId: pageId, tabId: firstTab.tabId) {
+                    guard seq == channelSeq else { return }
                     content = HomeContent(sections: subContent.sections, tabs: content.tabs)
                 }
             }
+            guard seq == channelSeq else { return }
             sections = content.sections
             if tabId == nil {
                 tabs = content.tabs
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard seq == channelSeq else { return }
             homeError = error.localizedDescription
         }
-        homeLoading = false
+        if seq == channelSeq { homeLoading = false }
     }
 
     public func selectCategory(_ categoryId: Int) {
@@ -1301,6 +1322,10 @@ public final class MainViewModel: ObservableObject {
     /// Expands the visible queue DOWNWARD by `step` (default 50) episodes,
     /// fetching the next album API page automatically when reaching the end of loaded tracks.
     public func loadMoreQueueItems(step: Int = 50) {
+        Task { await loadMoreQueueItemsAsync(step: step) }
+    }
+
+    public func loadMoreQueueItemsAsync(step: Int = 50) async {
         guard !queueAll.isEmpty else { return }
         let desiredEnd = queueRangeEnd + max(1, step)
         if desiredEnd <= queueAll.count {
@@ -1317,16 +1342,14 @@ public final class MainViewModel: ObservableObject {
 
         let generation = queueGeneration
         queueLoadingMore = true
-        Task {
-            defer { if queueGeneration == generation { queueLoadingMore = false } }
-            guard let client = try? container.client(container.activeAccount),
-                  let res = try? await client.album(albumId: albumId, page: nextPage) else { return }
-            guard queueGeneration == generation, queueAlbumId == albumId else { return }
-            if res.total > queueAlbumTotal {
-                queueAlbumTotal = res.total
-            }
-            mergeAlbumTracksIntoQueue(res.tracks, expandBottomBy: step)
+        defer { if queueGeneration == generation { queueLoadingMore = false } }
+        guard let client = try? container.client(container.activeAccount),
+              let res = try? await client.album(albumId: albumId, page: nextPage) else { return }
+        guard queueGeneration == generation, queueAlbumId == albumId else { return }
+        if res.total > queueAlbumTotal {
+            queueAlbumTotal = res.total
         }
+        mergeAlbumTracksIntoQueue(res.tracks, expandBottomBy: step)
     }
 
     /// Expands the visible queue UPWARD by `step` (default 50) earlier episodes,
@@ -2041,18 +2064,22 @@ public final class MainViewModel: ObservableObject {
     }
 
     private func loadComments(reset: Bool) async {
-        guard !commentsTrackNumber.isEmpty else { return }
+        let targetTrack = commentsTrackNumber
+        guard !targetTrack.isEmpty else { return }
+        if reset { commentsGeneration += 1 }
+        let gen = commentsGeneration
         commentsLoading = true
         commentsError = nil
         let page = reset ? 1 : (commentsPage + 1)
         do {
             let client = try container.client(container.activeAccount)
-            let res = try await client.trackComments(number: commentsTrackNumber, page: page, pageSize: 20)
+            let res = try await client.trackComments(number: targetTrack, page: page, pageSize: 20)
+            guard gen == commentsGeneration, commentsTrackNumber == targetTrack else { return }
             if reset {
                 comments = res.comments
                 let entries = Self.buildDanmakuEntries(from: res.comments)
-                danmakuCache[commentsTrackNumber] = entries
-                if playingTrack?.number == commentsTrackNumber {
+                danmakuCache[targetTrack] = entries
+                if playingTrack?.number == targetTrack {
                     danmakuEntries = entries
                 }
             } else {
@@ -2062,10 +2089,15 @@ public final class MainViewModel: ObservableObject {
             commentsPage = res.page
             commentsTotal = res.total
             commentsHasMore = res.hasMore
+        } catch is CancellationError {
+            return
         } catch {
+            guard gen == commentsGeneration, commentsTrackNumber == targetTrack else { return }
             commentsError = error.localizedDescription
         }
-        commentsLoading = false
+        if gen == commentsGeneration && commentsTrackNumber == targetTrack {
+            commentsLoading = false
+        }
     }
 
     // MARK: - Listening Library & Bookmarks
@@ -2148,11 +2180,15 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func loadMoreSubscriptions() {
-        guard signedIn, subscriptionsHasMore else { return }
+        guard signedIn, subscriptionsHasMore, !loadingMoreSubscriptions else { return }
+        let accountAtStart = container.activeAccount
+        loadingMoreSubscriptions = true
         Task {
-            guard let client = try? container.client(container.activeAccount) else { return }
+            defer { loadingMoreSubscriptions = false }
+            guard let client = try? container.client(accountAtStart) else { return }
             let next = subscriptionsPage + 1
-            if let res = try? await XmlyExperience(client: client).subscriptions(page: next, pageSize: 30) {
+            if let res = try? await XmlyExperience(client: client).subscriptions(page: next, pageSize: 30),
+               container.activeAccount == accountAtStart {
                 let ids = Set(subscriptions.map { $0.album.id })
                 subscriptions.append(contentsOf: res.items.filter { !ids.contains($0.album.id) })
                 subscriptionsHasMore = res.hasMore
@@ -2162,10 +2198,14 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func loadMoreUpdates() {
-        guard signedIn, updatesHasMore, let cursor = updatesNextTimeline else { return }
+        guard signedIn, updatesHasMore, !loadingMoreUpdates, let cursor = updatesNextTimeline else { return }
+        let accountAtStart = container.activeAccount
+        loadingMoreUpdates = true
         Task {
-            guard let client = try? container.client(container.activeAccount) else { return }
-            if let res = try? await XmlyExperience(client: client).updates(before: cursor, pageSize: 30) {
+            defer { loadingMoreUpdates = false }
+            guard let client = try? container.client(accountAtStart) else { return }
+            if let res = try? await XmlyExperience(client: client).updates(before: cursor, pageSize: 30),
+               container.activeAccount == accountAtStart {
                 let ids = Set(updates.map { $0.id })
                 updates.append(contentsOf: res.items.filter { !ids.contains($0.id) })
                 updatesHasMore = res.hasMore
@@ -2175,11 +2215,15 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func loadMoreFavorites() {
-        guard signedIn, favoritesHasMore else { return }
+        guard signedIn, favoritesHasMore, !loadingMoreFavorites else { return }
+        let accountAtStart = container.activeAccount
+        loadingMoreFavorites = true
         Task {
-            guard let client = try? container.client(container.activeAccount) else { return }
+            defer { loadingMoreFavorites = false }
+            guard let client = try? container.client(accountAtStart) else { return }
             let next = favoritesPage + 1
-            if let res = try? await XmlyExperience(client: client).favorites(page: next, pageSize: 30) {
+            if let res = try? await XmlyExperience(client: client).favorites(page: next, pageSize: 30),
+               container.activeAccount == accountAtStart {
                 let ids = Set(favorites.map { $0.id })
                 favorites.append(contentsOf: res.items.filter { !ids.contains($0.id) })
                 favoritesHasMore = res.hasMore
@@ -2326,10 +2370,12 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func switchAccount(identity: String) {
+        flushVipListeningDebit(minSeconds: 15)
         do {
             try container.switchAccount(identity: identity)
             updates = []
             subscriptions = []
+            subscriptionTotals = [:]
             history = []
             favorites = []
             refreshAccounts()
@@ -2362,11 +2408,17 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func removeAccount(identity: String) {
+        if playingRewardAccountIdentity == identity {
+            flushVipListeningDebit(minSeconds: 15)
+            playingRequiresReward = false
+            playingRewardAccountIdentity = nil
+        }
         container.removeAccount(identity: identity)
         refreshAccounts()
         if !signedIn {
             updates = []
             subscriptions = []
+            subscriptionTotals = [:]
             history = []
             favorites = []
             bookmarks = []
@@ -2375,10 +2427,14 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func signOutCurrent() {
+        flushVipListeningDebit(minSeconds: 15)
+        playingRequiresReward = false
+        playingRewardAccountIdentity = nil
         container.signOut(identity: container.activeAccount)
         refreshAccounts()
         updates = []
         subscriptions = []
+        subscriptionTotals = [:]
         history = []
         favorites = []
         bookmarks = []
@@ -2399,6 +2455,7 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func queryQuota(identity: String) {
+        guard !quotaBusy else { return }
         quotaBusy = true
         Task {
             do {
@@ -2406,6 +2463,7 @@ public final class MainViewModel: ObservableObject {
                 refreshAccounts()
                 showToast("本机剩余听时：\(Formatters.listeningTime(q.remainingSeconds))")
             } catch {
+                refreshAccounts()
                 showToast(error.localizedDescription)
             }
             quotaBusy = false
@@ -2413,6 +2471,7 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func claimOnce(identity: String) {
+        guard !quotaBusy else { return }
         quotaBusy = true
         Task {
             do {
@@ -2447,16 +2506,17 @@ public final class MainViewModel: ObservableObject {
     }
 
     public func loadRewardDiagnostics(identity: String) async {
+        guard !quotaBusy else { return }
         quotaBusy = true
         do {
             let client = try container.client(identity)
             let rewards = XmlyRewards(client: client)
-            async let tiersReq = try? rewards.tiers()
+            async let taskBundleReq = try? rewards.tiersAndDiagnostics()
             async let quotaDiagReq = try? client.quotaDiagnostics()
-            async let taskDiagReq = try? rewards.taskDiagnostics()
-            rewardTiers = (await tiersReq) ?? []
+            let bundle = await taskBundleReq
+            rewardTiers = bundle?.tiers ?? []
             let qd = (await quotaDiagReq) ?? ""
-            let td = (await taskDiagReq) ?? ""
+            let td = bundle?.diagnostics ?? ""
             rewardDiagnostics = [qd, td].filter { !$0.isEmpty }.joined(separator: "\n\n---\n\n")
         } catch {
             rewardDiagnostics = error.localizedDescription

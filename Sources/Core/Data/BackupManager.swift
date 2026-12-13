@@ -31,6 +31,9 @@ public final class BackupManager {
             }
             payload["accounts"] = accounts
         }
+        guard JSONSerialization.isValidJSONObject(payload) else {
+            throw XmlyError("invalid_backup", "当前资料包含无法导出的无效数据", definitive: true)
+        }
         return try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted])
     }
 

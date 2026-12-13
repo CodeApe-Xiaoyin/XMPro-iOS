@@ -132,9 +132,9 @@ public struct HomeView: View {
                             }
                         }
                         .padding(.leading, 16)
-                        .padding(.trailing, 4)
+                        .padding(.trailing, 8)
                     }
-                    .compatScrollClipDisabled()
+                    .clipped()
 
                     Button {
                         showChannelEditor = true
@@ -628,6 +628,13 @@ private struct ContinueListeningCard: View {
         .onAppear {
             if let key = track.coverUrl, let cached = ArtworkPalette.cached(for: key) {
                 colors = cached
+            }
+        }
+        .onChange(of: track.coverUrl) { newUrl in
+            if let key = newUrl, let cached = ArtworkPalette.cached(for: key) {
+                colors = cached
+            } else {
+                colors = nil
             }
         }
     }

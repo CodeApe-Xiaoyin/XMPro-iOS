@@ -191,12 +191,10 @@ public final class XmlyRewards {
         }
     }
 
-    public func tiers() async throws -> [RewardTier] {
+    public func tiersAndDiagnostics() async throws -> (tiers: [RewardTier], diagnostics: String) {
         let taskObj = try await tasks()
-        guard let data = taskObj["data"] as? [String: Any],
-              let list = data["tierList"] as? [[String: Any]] else {
-            return []
-        }
+        let data = (taskObj["data"] as? [String: Any]) ?? [:]
+        let list = (data["tierList"] as? [[String: Any]]) ?? []
         var result: [RewardTier] = []
         for (idx, row) in list.enumerated() {
             guard let seconds = (row["tierDuration"] as? NSNumber)?.intValue, seconds > 0 else { continue }
@@ -209,18 +207,24 @@ public final class XmlyRewards {
                 receiveTime: (row["receiveTime"] as? NSNumber)?.int64Value ?? 0
             ))
         }
-        return result.sorted { $0.seconds < $1.seconds }
+        let sortedTiers = result.sorted { $0.seconds < $1.seconds }
+        let scrubbed = scrub(data)
+        let diag: String
+        if let jsonData = try? JSONSerialization.data(withJSONObject: scrubbed, options: [.prettyPrinted, .sortedKeys]),
+           let str = String(data: jsonData, encoding: .utf8) {
+            diag = str
+        } else {
+            diag = "{}"
+        }
+        return (sortedTiers, diag)
+    }
+
+    public func tiers() async throws -> [RewardTier] {
+        try await tiersAndDiagnostics().tiers
     }
 
     public func taskDiagnostics() async throws -> String {
-        let taskObj = try await tasks()
-        let data = (taskObj["data"] as? [String: Any]) ?? [:]
-        let scrubbed = scrub(data)
-        if let jsonData = try? JSONSerialization.data(withJSONObject: scrubbed, options: [.prettyPrinted, .sortedKeys]),
-           let str = String(data: jsonData, encoding: .utf8) {
-            return str
-        }
-        return "{}"
+        try await tiersAndDiagnostics().diagnostics
     }
 
     private func scrub(_ value: Any) -> Any {

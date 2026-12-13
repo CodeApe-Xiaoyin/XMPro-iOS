@@ -490,6 +490,8 @@ public final class XmlyExperience {
                 path: "/revision/my/getCurrentUserInfo"
             )
             if p1["data"] is [String: Any] || p1["uid"] != nil { return p1 }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             lastError = error
         }

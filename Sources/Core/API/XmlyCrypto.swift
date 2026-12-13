@@ -13,8 +13,7 @@ public enum XmlyCrypto {
     public static func hexToData(_ hex: String) -> Data {
         var data = Data(capacity: hex.count / 2)
         var idx = hex.startIndex
-        while idx < hex.endIndex {
-            let next = hex.index(idx, offsetBy: 2)
+        while let next = hex.index(idx, offsetBy: 2, limitedBy: hex.endIndex) {
             let byte = UInt8(hex[idx..<next], radix: 16) ?? 0
             data.append(byte)
             idx = next

@@ -32,11 +32,14 @@ public final class AudioPlayerService: NSObject, ObservableObject {
     private var desiredVolume: Float = 1.0
     private var pendingSeekMs: Int64 = 0
     private var seeking = false
+    private var seekSeq = 0
     public private(set) var wantsPlayback = false
     private var interrupted = false
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var lastNowPlayingSyncTime: CFTimeInterval = 0
     private var isInBackground: Bool = false
+    private let audioSessionQueue = DispatchQueue(label: "com.teikengstudio.xmpro.audiosession", qos: .userInitiated)
+    private var audioSessionConfigured: Bool = false
 
     public func setBackgroundMode(_ inBackground: Bool) {
         isInBackground = inBackground
@@ -64,16 +67,25 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         if let observer = timeObserver {
             player.removeTimeObserver(observer)
         }
+        statusObserver?.invalidate()
+        rateObserver?.invalidate()
         NotificationCenter.default.removeObserver(self)
+        endBackgroundTransition()
     }
 
     private func configureAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.allowAirPlay, .allowBluetoothA2DP])
-            try session.setActive(true)
-        } catch {
-            // Best-effort activation
+        audioSessionQueue.async { [weak self] in
+            guard let self else { return }
+            let session = AVAudioSession.sharedInstance()
+            do {
+                if !self.audioSessionConfigured {
+                    try session.setCategory(.playback, mode: .spokenAudio, options: [.allowAirPlay, .allowBluetoothA2DP])
+                    self.audioSessionConfigured = true
+                }
+                try session.setActive(true)
+            } catch {
+                // Best-effort activation
+            }
         }
     }
 
@@ -257,6 +269,7 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         currentArtworkUrl = artworkUrl
         pendingSeekMs = max(0, startPositionMs)
         seeking = false
+        seekSeq += 1
         self.durationMs = max(0, durationMs)
         self.positionMs = max(0, startPositionMs)
 
@@ -289,6 +302,9 @@ public final class AudioPlayerService: NSObject, ObservableObject {
                         let actualMs = Int64(dur.seconds * 1000)
                         self.actualAssetDurationMs = actualMs
                         self.durationMs = actualMs
+                        if self.pendingSeekMs > 0 && actualMs <= 25_000 && self.pendingSeekMs >= actualMs - 1_000 {
+                            self.pendingSeekMs = 0
+                        }
                         if let mid = self.currentMediaId {
                             self.onActualDurationObserved?(mid, actualMs)
                         }
@@ -364,6 +380,8 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         wantsPlayback = false
         pendingSeekMs = 0
         seeking = false
+        seekSeq += 1
+        actualAssetDurationMs = 0
         lastError = nil
         statusObserver?.invalidate()
         statusObserver = nil
@@ -391,10 +409,12 @@ public final class AudioPlayerService: NSObject, ObservableObject {
         }
         pendingSeekMs = 0
         seeking = true
+        seekSeq += 1
+        let mySeq = seekSeq
         let cm = CMTime(seconds: Double(clamped) / 1000.0, preferredTimescale: 600)
-        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             DispatchQueue.main.async {
-                guard let self, finished, self.player.currentItem === item else { return }
+                guard let self, self.seekSeq == mySeq, self.player.currentItem === item else { return }
                 self.seeking = false
                 if self.wantsPlayback && !self.interrupted && self.player.rate == 0 {
                     self.player.playImmediately(atRate: self.desiredSpeed)

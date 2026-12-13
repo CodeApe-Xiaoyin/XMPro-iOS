@@ -85,7 +85,7 @@ public final class ImageCache {
             let created = Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
                 guard let self else { return nil }
                 defer {
-                    self.inflightLock.withLock {
+                    _ = self.inflightLock.withLock {
                         self.inflight.removeValue(forKey: keyStr)
                     }
                 }
@@ -95,6 +95,7 @@ public final class ImageCache {
                     if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                         return nil
                     }
+                    guard !data.isEmpty, data.count <= 10 * 1024 * 1024 else { return nil }
                     guard let decoded = await self.downsample(data: data, maxPixel: maxPixel) else { return nil }
                     let cost = Int(decoded.size.width * decoded.scale * decoded.size.height * decoded.scale * 4)
                     self.memoryCache.setObject(decoded, forKey: keyStr as NSString, cost: cost)

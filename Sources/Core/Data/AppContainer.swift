@@ -122,12 +122,22 @@ public final class AppContainer {
     }
 
     public func signIn(credentials parsed: Credentials, makePrimary: Bool) async throws -> String {
-        let quota = try? await client(credentials: parsed).quota(identity: parsed.identity)
+        var quota: Quota?
+        var signInRateLimitDelay: TimeInterval?
+        do {
+            quota = try await client(credentials: parsed).quota(identity: parsed.identity)
+        } catch let error as XmlyError {
+            if error.code == "rate_limited" {
+                signInRateLimitDelay = error.retryAfter ?? 3600
+            }
+        } catch {
+            quota = nil
+        }
         credentials.save(parsed)
         if makePrimary || activeAccount == nil {
             activeAccount = parsed.identity
         }
-        try store.transaction { state in
+        try store.transaction(immediateDiskFlush: true) { state in
             var accounts = (state["accounts"] as? [String: Any]) ?? [:]
             var record = (accounts[parsed.identity] as? [String: Any]) ?? [:]
             record["uid"] = parsed.uid
@@ -139,6 +149,11 @@ public final class AppContainer {
             } else {
                 record.removeValue(forKey: "quota")
                 record["quotaError"] = true
+            }
+            if let delay = signInRateLimitDelay {
+                let untilMs = ServerClock.shared.now() + Int64(max(delay, 30 * 60) * 1000)
+                let existing = (record["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
+                record["rewardCooldownUntilMs"] = max(existing, untilMs)
             }
             record["rewardPaused"] = false
             record["archived"] = false
@@ -287,18 +302,25 @@ public final class AppContainer {
     }
 
     public func refreshQuota(identity: String) async throws -> Quota {
-        let quota = try await client(identity).quota(identity: identity)
-        let today = XmlyRewards.beijingDayKey(ms: quota.checkedAtMs)
-        try? store.transaction { state in
-            var accounts = (state["accounts"] as? [String: Any]) ?? [:]
-            guard var record = accounts[identity] as? [String: Any] else { return }
-            record["quota"] = quota.toDictionary()
-            record["rewardCheckedDay"] = today
-            record.removeValue(forKey: "quotaError")
-            accounts[identity] = record
-            state["accounts"] = accounts
+        do {
+            let quota = try await client(identity).quota(identity: identity)
+            let today = XmlyRewards.beijingDayKey(ms: quota.checkedAtMs)
+            try? store.transaction { state in
+                var accounts = (state["accounts"] as? [String: Any]) ?? [:]
+                guard var record = accounts[identity] as? [String: Any] else { return }
+                record["quota"] = quota.toDictionary()
+                record["rewardCheckedDay"] = today
+                record.removeValue(forKey: "quotaError")
+                accounts[identity] = record
+                state["accounts"] = accounts
+            }
+            return quota
+        } catch let error as XmlyError {
+            if error.code == "rate_limited" {
+                recordRateLimit(identity: identity, retryAfter: error.retryAfter ?? 3600)
+            }
+            throw error
         }
-        return quota
     }
 
     /// 当播放解析已从服务端拿到最新 0 听时状态时，同步落盘余额，避免设置页继续显示过期数值。
@@ -367,9 +389,13 @@ public final class AppContainer {
     public func recordRateLimit(identity: String, retryAfter: TimeInterval, nowMs: Int64 = ServerClock.shared.now()) {
         let clampedDelay = max(retryAfter, 30 * 60)
         let untilMs = nowMs + Int64(clampedDelay * 1000)
-        updateAccountRecord(identity, immediateDiskFlush: true) { record in
+        try? store.transaction(immediateDiskFlush: true) { state in
+            var accounts = (state["accounts"] as? [String: Any]) ?? [:]
+            var record = (accounts[identity] as? [String: Any]) ?? ["uid": identity]
             let existing = (record["rewardCooldownUntilMs"] as? NSNumber)?.int64Value ?? 0
             record["rewardCooldownUntilMs"] = max(existing, untilMs)
+            accounts[identity] = record
+            state["accounts"] = accounts
         }
     }
 
@@ -828,6 +854,7 @@ public final class AppContainer {
             current = next
             current["downloads"] = localDownloads
         }
+        XmlyClient.invalidateQuotaCache()
         loadActiveAccount()
     }
 

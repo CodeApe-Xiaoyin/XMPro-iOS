@@ -268,6 +268,7 @@ private struct GeetestWebViewRepresentable: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = XmlyUserAgent.mobileWeb
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -277,6 +278,12 @@ private struct GeetestWebViewRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "xmlyCaptcha")
+    }
 
     private func htmlString() -> String {
         let escapedId = captchaId.replacingOccurrences(of: "\"", with: "")

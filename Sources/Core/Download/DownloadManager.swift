@@ -107,6 +107,7 @@ public final class DownloadManager: ObservableObject {
     private let audioDirectory: URL
     private let resolveTrack: (Track, String) async throws -> ResolvedAudio
     private let qualityProvider: () -> String
+    private let downloadSession: URLSession
     private var pumpTask: Task<Void, Never>?
     private var currentTask: Task<Bool, Never>?
 
@@ -123,10 +124,22 @@ public final class DownloadManager: ObservableObject {
         self.audioDirectory = audioDirectory
         self.resolveTrack = resolveTrack
         self.qualityProvider = qualityProvider
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 600
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.downloadSession = URLSession(configuration: config)
         let initial = Self.load(from: store)
         self.internalTasks = initial
         self.tasks = initial
         pruneMissing()
+    }
+
+    deinit {
+        downloadSession.invalidateAndCancel()
     }
 
     public func enqueue(_ tracks: [Track], quality: String? = nil) {
@@ -153,7 +166,7 @@ public final class DownloadManager: ObservableObject {
         let state = stateOf(id: id)
         guard let state, state != .done else { return }
         if state == .running {
-            currentTask?.cancel()
+            cancelCurrentTask()
         }
         update(id: id) { $0.state = .paused }
         persist()
@@ -182,7 +195,7 @@ public final class DownloadManager: ObservableObject {
             removedPath = item.path
             return item.state == .running
         }
-        if wasRunning { currentTask?.cancel() }
+        if wasRunning { cancelCurrentTask() }
         if let removedPath {
             try? FileManager.default.removeItem(atPath: removedPath)
         }
@@ -200,7 +213,7 @@ public final class DownloadManager: ObservableObject {
     }
 
     public func clearAll() {
-        currentTask?.cancel()
+        cancelCurrentTask()
         let paths = mutateTasks { list -> [String] in
             let all = list.map { $0.path }
             list.removeAll()
@@ -247,12 +260,35 @@ public final class DownloadManager: ObservableObject {
         if pruned { persist() }
     }
 
+    private func setCurrentTask(_ task: Task<Bool, Never>?) {
+        stateLock.lock()
+        currentTask = task
+        stateLock.unlock()
+    }
+
+    private func cancelCurrentTask() {
+        stateLock.lock()
+        let active = currentTask
+        stateLock.unlock()
+        active?.cancel()
+    }
+
+    private func clearPumpTask() {
+        stateLock.lock()
+        pumpTask = nil
+        stateLock.unlock()
+    }
+
     private func startPump() {
-        if let pumpTask, !pumpTask.isCancelled { return }
-        pumpTask = Task.detached(priority: .utility) { [weak self] in
+        stateLock.lock()
+        if let pumpTask, !pumpTask.isCancelled {
+            stateLock.unlock()
+            return
+        }
+        let created = Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             defer {
-                self.pumpTask = nil
+                self.clearPumpTask()
                 self.persist()
             }
             var completedOne = false
@@ -264,13 +300,15 @@ public final class DownloadManager: ObservableObject {
                     if Task.isCancelled { break }
                 }
                 let job = Task { await self.download(task: next) }
-                self.currentTask = job
+                self.setCurrentTask(job)
                 let shouldStopQueue = await job.value
-                self.currentTask = nil
+                self.setCurrentTask(nil)
                 completedOne = true
                 if shouldStopQueue { break }
             }
         }
+        pumpTask = created
+        stateLock.unlock()
     }
 
     private func nextQueued() -> DownloadTaskItem? {
@@ -353,14 +391,14 @@ public final class DownloadManager: ObservableObject {
             request.setValue("bytes=\(existingSize)-", forHTTPHeaderField: "Range")
         }
 
-        var (asyncBytes, response) = try await URLSession.shared.bytes(for: request)
+        var (asyncBytes, response) = try await downloadSession.bytes(for: request)
         try Task.checkCancellation()
         if existingSize > 0, let http = response as? HTTPURLResponse, http.statusCode == 416 {
             if http.value(forHTTPHeaderField: "Content-Range")?.lowercased() == "bytes */\(existingSize)" {
                 return file.path
             }
             request.setValue(nil, forHTTPHeaderField: "Range")
-            (asyncBytes, response) = try await URLSession.shared.bytes(for: request)
+            (asyncBytes, response) = try await downloadSession.bytes(for: request)
             try Task.checkCancellation()
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 throw XmlyError("invalid_range", "无法验证断点，完整下载失败")

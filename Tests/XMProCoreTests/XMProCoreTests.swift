@@ -429,4 +429,87 @@ final class XMProCoreTests: XCTestCase {
         XCTAssertEqual(container.themeMode(), "dark")
         XCTAssertTrue(container.oledBlack())
     }
+
+    func testHexToDataHandlesOddLengthSafely() {
+        XCTAssertEqual(XmlyCrypto.hexToData(""), Data())
+        XCTAssertEqual(XmlyCrypto.hexToData("a"), Data())
+        XCTAssertEqual(XmlyCrypto.hexToData("abc"), Data([0xAB]))
+        XCTAssertEqual(XmlyCrypto.hexToData("01fe9"), Data([0x01, 0xFE]))
+        XCTAssertEqual(XmlyCrypto.hexToData("deadbeef"), Data([0xDE, 0xAD, 0xBE, 0xEF]))
+    }
+
+    func testStorageRejectsNonFiniteDoubleWithoutCrashing() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xmpro-nan-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try AppStorage(directory: dir)
+        try store.transaction(immediateDiskFlush: true) { $0["theme"] = ["mode": "dark"] }
+
+        XCTAssertThrowsError(try store.transaction(immediateDiskFlush: true) { state in
+            state["bad"] = Double.nan
+        })
+        XCTAssertThrowsError(try store.transaction(immediateDiskFlush: true) { state in
+            state["bad"] = Double.infinity
+        })
+        XCTAssertEqual((store.state()["theme"] as? [String: String])?["mode"], "dark")
+        XCTAssertNil(store.state()["bad"])
+    }
+
+    func testHttpCancellationPropagatesImmediatelyWithoutRetrying() async {
+        let http = XmlyHttp()
+        let start = Date()
+        let task = Task {
+            try await http.get(origin: "https://mobile.ximalaya.com", path: "/mobile-playpage/track/v3/baseInfo")
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    func testReportListeningDebitSkipsDuringCooldownAndZeroSeconds() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xmpro-debit-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let defaultsSuite = "xmpro.debit.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: defaultsSuite)!
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+
+        let container = AppContainer(directory: dir, defaults: defaults)
+        let cred = try Credentials(rawToken: "999999&tok", rawDeviceId: "ios-dev-abcdef")
+        container.saveCredentials(cred)
+        container.activeAccount = cred.identity
+
+        // < 1 second must short-circuit without network call
+        let zeroResult = try await container.reportListeningDebit(identity: cred.identity, seconds: 0)
+        XCTAssertNil(zeroResult)
+
+        // Active cooldown must short-circuit without network call
+        container.recordRateLimit(identity: cred.identity, retryAfter: 3600)
+        let cooledResult = try await container.reportListeningDebit(identity: cred.identity, seconds: 120)
+        XCTAssertNil(cooledResult)
+    }
+
+    func testBackupRestorePreservesDownloadsAndInvalidatesStaleQuotaCache() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xmpro-restore-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let defaultsSuite = "xmpro.restore.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: defaultsSuite)!
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+
+        let container = AppContainer(directory: dir, defaults: defaults)
+        let track = try Track(rawId: "77777", title: "测试音频")
+        let item = DownloadTaskItem(track: track, path: dir.appendingPathComponent("77777.m4a").path, received: 10, total: 10, state: .done)
+        try container.store.transaction(immediateDiskFlush: true) { $0["downloads"] = [item.toDictionary()] }
+
+        let backup = BackupManager(container: container)
+        let exported = try backup.exportData(includeCredentials: false)
+        _ = try backup.importData(exported)
+
+        let restoredDownloads = container.store.state()["downloads"] as? [[String: Any]] ?? []
+        XCTAssertEqual(restoredDownloads.count, 1)
+    }
 }

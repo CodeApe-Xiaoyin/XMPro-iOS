@@ -243,7 +243,7 @@ public struct PlayerClearanceSpacer: View {
     public var body: some View {
         let height: CGFloat = {
             if #available(iOS 26.0, *) {
-                return hasMiniPlayer ? 24 : 12
+                return hasMiniPlayer ? 80 : 28
             } else {
                 return hasMiniPlayer ? 148 : 88
             }

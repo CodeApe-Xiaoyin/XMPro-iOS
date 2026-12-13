@@ -76,7 +76,7 @@ public struct SettingsRootView: View {
                     NavigationLink {
                         AboutView()
                     } label: {
-                        menuRow(icon: "info.circle.fill", title: "关于 XMPro", detail: "v0.1.24")
+                        menuRow(icon: "info.circle.fill", title: "关于 XMPro", detail: AboutView.shortVersionTag)
                     }
                 }
 
@@ -443,6 +443,7 @@ public struct AccountSettingsView: View {
                         set: { vm.setAutoClaim($0) }
                     ))
                     Button("刷新听时余额") { vm.queryQuota(identity: acc.identity) }
+                        .disabled(vm.quotaBusy)
                     let nowMs = ServerClock.shared.now()
                     if acc.rewardCooldownUntilMs > nowMs {
                         let remSec = max(60, Int((acc.rewardCooldownUntilMs - nowMs) / 1000))
@@ -454,6 +455,7 @@ public struct AccountSettingsView: View {
                             .foregroundStyle(.orange)
                     } else {
                         Button("手动领取一次") { vm.claimOnce(identity: acc.identity) }
+                            .disabled(vm.quotaBusy)
                     }
                     if acc.paused {
                         HStack {
@@ -732,7 +734,7 @@ public struct DownloadsView: View {
                                 actionButtons(task)
                             }
                             if task.state == .running || task.state == .paused {
-                                ProgressView(value: task.progress)
+                                ProgressView(value: max(0, min(1, task.progress)))
                                     .tint(palette.primary)
                             }
                         }
@@ -1274,6 +1276,12 @@ public struct UserPageView: View {
 public struct AboutView: View {
     @Environment(\.palette) private var palette
 
+    public static var shortVersionTag: String {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.24"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        return build.isEmpty ? "v\(ver)" : "v\(ver) (b\(build))"
+    }
+
     public var body: some View {
         List {
             Section {
@@ -1283,7 +1291,7 @@ public struct AboutView: View {
                         .foregroundStyle(palette.primary)
                     Text("XMPro for iOS")
                         .font(.title2.bold())
-                    Text("v0.1.24 · 原生 SwiftUI 移植版")
+                    Text("\(Self.shortVersionTag) · 原生 SwiftUI 移植版")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Text("基于 angusdevgo/XMPro 开源协议与功能完整移植")

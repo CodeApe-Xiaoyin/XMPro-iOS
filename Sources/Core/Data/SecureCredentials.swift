@@ -117,6 +117,7 @@ public final class SecureCredentials {
             )
             let data = try JSONSerialization.data(withJSONObject: map, options: [])
             try data.write(to: fallbackFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fallbackFile.path)
             var url = fallbackFile
             var values = URLResourceValues()
             values.isExcludedFromBackup = true

@@ -802,7 +802,8 @@ public final class XmlyClient: QuotaSource {
             guard let num = Int(valStr), num >= 0 else {
                 throw XmlyError("invalid_quota", "听时余额无效")
             }
-            remaining = num
+            // 服务端对新设备或特殊状态可能返回 Java Long.MAX_VALUE (9223372036854775807)，统一钳制到单日 24h 上限避免溢出
+            remaining = min(num, XmlyIdentifiers.maxUsageSeconds)
         }
         let quota = Quota(remainingSeconds: remaining, newDevice: newDevice, checkedAtMs: ServerClock.shared.now())
         storeCachedQuota(quota)

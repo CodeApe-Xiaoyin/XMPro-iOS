@@ -283,7 +283,9 @@ public struct PlayerFullSheet: View {
             ambientBackground.ignoresSafeArea()
 
             GeometryReader { geo in
-                let artSize = min(geo.size.width - 48, max(210, geo.size.height * 0.42), 356)
+                let safeWidth = max(168, geo.size.width)
+                let safeHeight = max(240, geo.size.height)
+                let artSize = max(120, min(safeWidth - 48, max(210, safeHeight * 0.42), 356))
 
                 VStack(spacing: 0) {
                     // Subtle pull-down indicator
@@ -650,7 +652,7 @@ public struct PlayerFullSheet: View {
             // 4. 评论（长按开关封面弹幕）
             ximalayaToolItem(
                 icon: "text.bubble",
-                label: vm.commentsTotal > 0 ? "评论" : "评论",
+                label: "评论",
                 tint: Color.white.opacity(0.78)
             ) {
                 vm.openComments()
@@ -690,6 +692,9 @@ public struct PlayerFullSheet: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(.isButton)
         .onTapGesture(perform: action)
         .onLongPressGesture {
             if let onLongPress { onLongPress() }
@@ -1593,7 +1598,7 @@ private struct PlaybackListSheet: View {
                     if !vm.queueReversed {
                         await vm.loadPreviousQueueItems(step: 50)
                     } else {
-                        vm.loadMoreQueueItems(step: 50)
+                        await vm.loadMoreQueueItemsAsync(step: 50)
                     }
                     if let anchorId {
                         proxy.scrollTo(anchorId, anchor: .top)

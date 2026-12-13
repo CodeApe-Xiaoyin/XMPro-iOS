@@ -54,7 +54,9 @@ public struct ListeningView: View {
             if let first = vm.listeningTabOrder.first, !vm.listeningTabOrder.contains(selectedTab) {
                 selectedTab = first
             }
-            Task { await vm.refreshHistory() }
+            if vm.signedIn {
+                Task { await vm.refreshHistory() }
+            }
         }
         .sheet(isPresented: $showTabOrderSheet) {
             ListeningTabOrderSheet(vm: vm)
@@ -242,7 +244,7 @@ public struct ListeningView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
                                         if isPlayingThis {
-                                            PlayingIndicator(isPlaying: vm.progress.isPlaying, color: UIColor(palette.primary))
+                                            ListeningPlayingWave(progress: vm.progress, tint: UIColor(palette.primary))
                                                 .frame(width: 14, height: 12)
                                         }
                                         Text(item.track.title)
@@ -259,14 +261,18 @@ public struct ListeningView: View {
                                     }
                                 }
                                 Spacer()
-                                Button {
-                                    vm.playUpdates(startingAt: item.track)
-                                } label: {
-                                    Image(systemName: isPlayingThis && vm.progress.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                        .font(.system(size: 28))
-                                        .foregroundStyle(palette.primary)
+                                ListeningPlayButton(
+                                    isPlayingThis: isPlayingThis,
+                                    progress: vm.progress,
+                                    size: 28,
+                                    tint: palette.primary
+                                ) {
+                                    if isPlayingThis {
+                                        vm.togglePlayback()
+                                    } else {
+                                        vm.playUpdates(startingAt: item.track)
+                                    }
                                 }
-                                .buttonStyle(PressableButtonStyle())
                             }
                             .padding(10)
                             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
@@ -406,7 +412,7 @@ public struct ListeningView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
                                     if isPlayingThis {
-                                        PlayingIndicator(isPlaying: vm.progress.isPlaying, color: UIColor(palette.primary))
+                                        ListeningPlayingWave(progress: vm.progress, tint: UIColor(palette.primary))
                                             .frame(width: 14, height: 12)
                                     }
                                     Text(rec.track.title)
@@ -425,20 +431,24 @@ public struct ListeningView: View {
                                     if vm.hasLocalDownload(rec.track.id) { DownloadBadge() }
                                 }
                                 if rec.track.duration > 0 {
-                                    ProgressView(value: min(1, rec.positionSeconds / rec.track.duration))
+                                    ProgressView(value: max(0, min(1, rec.positionSeconds / rec.track.duration)))
                                         .tint(palette.primary)
                                 }
                             }
                             Spacer()
                             if !editingHistory {
-                                Button {
-                                    vm.playInAlbum(rec.track, resumePositionMs: Int64(rec.positionSeconds * 1000))
-                                } label: {
-                                    Image(systemName: "play.circle.fill")
-                                        .font(.system(size: 28))
-                                        .foregroundStyle(palette.primary)
+                                ListeningPlayButton(
+                                    isPlayingThis: isPlayingThis,
+                                    progress: vm.progress,
+                                    size: 28,
+                                    tint: palette.primary
+                                ) {
+                                    if isPlayingThis {
+                                        vm.togglePlayback()
+                                    } else {
+                                        vm.playInAlbum(rec.track, resumePositionMs: Int64(rec.positionSeconds * 1000))
+                                    }
                                 }
-                                .buttonStyle(PressableButtonStyle())
                             }
                         }
 
@@ -520,7 +530,7 @@ public struct ListeningView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 if isPlayingThis {
-                                    PlayingIndicator(isPlaying: vm.progress.isPlaying, color: UIColor(palette.primary))
+                                    ListeningPlayingWave(progress: vm.progress, tint: UIColor(palette.primary))
                                         .frame(width: 14, height: 12)
                                 }
                                 Text(track.title)
@@ -545,14 +555,18 @@ public struct ListeningView: View {
                         }
                         .buttonStyle(.plain)
 
-                        Button {
-                            vm.playInAlbum(track)
-                        } label: {
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 26))
-                                .foregroundStyle(palette.primary)
+                        ListeningPlayButton(
+                            isPlayingThis: isPlayingThis,
+                            progress: vm.progress,
+                            size: 26,
+                            tint: palette.primary
+                        ) {
+                            if isPlayingThis {
+                                vm.togglePlayback()
+                            } else {
+                                vm.playInAlbum(track)
+                            }
                         }
-                        .buttonStyle(PressableButtonStyle())
                     }
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
@@ -693,5 +707,31 @@ private struct ListeningTabOrderSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct ListeningPlayingWave: View {
+    @ObservedObject var progress: PlaybackProgressStore
+    let tint: UIColor
+
+    var body: some View {
+        PlayingIndicator(isPlaying: progress.isPlaying, color: tint)
+    }
+}
+
+private struct ListeningPlayButton: View {
+    let isPlayingThis: Bool
+    @ObservedObject var progress: PlaybackProgressStore
+    let size: CGFloat
+    let tint: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isPlayingThis && progress.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                .font(.system(size: size))
+                .foregroundStyle(tint)
+        }
+        .buttonStyle(PressableButtonStyle())
     }
 }
