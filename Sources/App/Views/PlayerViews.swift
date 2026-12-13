@@ -349,7 +349,18 @@ public struct PlayerFullSheet: View {
                 .frame(width: geo.size.width, height: geo.size.height)
             }
             .offset(y: dragOffsetY)
+
+            if let toast = vm.toastMessage {
+                VStack {
+                    ToastBanner(message: toast)
+                        .padding(.top, 56)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
+        .animation(AppAnimation.quick, value: vm.toastMessage)
         .preferredColorScheme(.dark)
         .onAppear {
             syncCachedArtworkColors()
@@ -1353,12 +1364,18 @@ public struct EffectSheet: View {
                             }
                             Spacer()
                             if vm.playingSourceProvider != .local {
-                                Button(vm.playingSourceProvider == .tingyou ? "切回喜马源" : "切至听友源") {
-                                    vm.switchCurrentTrackSource()
-                                    dismiss()
+                                if vm.sourceStrategy == .ximalayaOnly && vm.playingSourceProvider == .ximalaya {
+                                    Text("已锁定喜马源")
+                                        .font(.caption)
+                                        .foregroundStyle(palette.textSecondary)
+                                } else {
+                                    Button(vm.playingSourceProvider == .tingyou ? "切回喜马源" : "切至听友源") {
+                                        vm.switchCurrentTrackSource()
+                                        dismiss()
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.bordered)
                                 }
-                                .font(.caption.weight(.semibold))
-                                .buttonStyle(.bordered)
                             }
                         }
                         .padding(12)

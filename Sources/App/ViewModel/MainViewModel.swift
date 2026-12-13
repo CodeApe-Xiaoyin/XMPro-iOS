@@ -540,6 +540,13 @@ public final class MainViewModel: ObservableObject {
         progress.positionMs = session.positionMs
         progress.durationMs = Int64(max(0, session.track.duration) * 1000)
         playingQuality = session.quality
+        if session.quality == "tingyou_aac" {
+            playingSourceProvider = .tingyou
+        } else if session.quality == "本地文件" || container.downloads.hasLocal(trackId: session.track.id) {
+            playingSourceProvider = .local
+        } else {
+            playingSourceProvider = .ximalaya
+        }
         let orderedAlbum = session.isAlbumQueue && session.queue.allSatisfy {
             $0.albumKey == session.track.albumKey && ($0.officialPosition ?? $0.orderNo ?? 0) > 0
         }
@@ -1527,7 +1534,7 @@ public final class MainViewModel: ObservableObject {
         cancelPlaybackRequest()
         let seq = playSeq
         if resetRecovery { recoveryCount = 0 }
-        if playingTrack?.id != requested.id || excludedProviders.isEmpty {
+        if playingTrack?.id != requested.id || resetRecovery {
             currentTrackFailedProviders = excludedProviders
         } else {
             currentTrackFailedProviders.formUnion(excludedProviders)
@@ -1715,11 +1722,13 @@ public final class MainViewModel: ObservableObject {
                 } catch {
                     lastError = error
                     if primaryFailure == nil { primaryFailure = error }
-                    if let xmErr = error as? XmlyError, xmErr.code == "rate_limited" {
-                        let delay = max(xmErr.retryAfter ?? 3600, 1800)
-                        container.sourceRouter.health.recordFailure(.ximalaya, immediateCooldownSeconds: delay, reason: xmErr.localizedDescription)
-                    } else if PlaybackSourceRouter.isFailoverEligibleError(error) {
-                        container.sourceRouter.health.recordFailure(.ximalaya, reason: error.localizedDescription)
+                    let impact = PlaybackSourceRouter.healthImpact(for: error, provider: .ximalaya, signedIn: signedIn)
+                    if impact.shouldRecordFailure {
+                        container.sourceRouter.health.recordFailure(
+                            .ximalaya,
+                            immediateCooldownSeconds: impact.immediateCooldownSeconds,
+                            reason: error.localizedDescription
+                        )
                     }
                     if !hasFallback || !PlaybackSourceRouter.isFailoverEligibleError(error) {
                         throw error
@@ -1745,13 +1754,22 @@ public final class MainViewModel: ObservableObject {
                     throw CancellationError()
                 } catch {
                     let code = (error as? XmlyError)?.code ?? ""
-                    // 仅对网络/接口故障记入熔断，未收录某张专辑不触发听友源整体熔断
-                    if code != "tingyou_no_match" && code != "tingyou_no_episode" {
-                        container.sourceRouter.health.recordFailure(.tingyou, reason: error.localizedDescription)
+                    let impact = PlaybackSourceRouter.healthImpact(for: error, provider: .tingyou, signedIn: signedIn)
+                    if impact.shouldRecordFailure {
+                        container.sourceRouter.health.recordFailure(
+                            .tingyou,
+                            immediateCooldownSeconds: impact.immediateCooldownSeconds,
+                            reason: error.localizedDescription
+                        )
                     }
                     if primaryFailure == nil { primaryFailure = error }
                     if lastError == nil { lastError = error }
                     if !hasFallback {
+                        if let pCode = (primaryFailure as? XmlyError)?.code,
+                           ["login_required", "rate_limited", "insufficient_quota", "preview_only", "permission_denied"].contains(pCode),
+                           (code == "tingyou_no_match" || code == "tingyou_no_episode") {
+                            throw XmlyError(pCode, "\(primaryFailure?.localizedDescription ?? "主源受限")，且听友备用源暂未收录该剧集", definitive: true)
+                        }
                         throw lastError ?? error
                     }
                 }
@@ -1820,8 +1838,12 @@ public final class MainViewModel: ObservableObject {
 
     private func handlePlaybackFailure(message: String, atMs: Int64) {
         guard let track = playingTrack, !playbackResolving, player.currentMediaId == track.id, player.wantsPlayback else { return }
+        guard recoveryCount < 3 else {
+            showToast(message)
+            return
+        }
 
-        // 优先尝试无感切换至另一可用播放源，实现播放中异常秒级容灾
+        // 优先尝试无感切换至另一可用播放源，实现播放中异常秒级容灾（计入 recoveryCount 杜绝双源异常死循环）
         let currentSource = playingSourceProvider
         if currentSource != .local && sourceStrategy != .ximalayaOnly {
             let alternate: AudioSourceProvider = (currentSource == .ximalaya) ? .tingyou : .ximalaya
@@ -1833,9 +1855,11 @@ public final class MainViewModel: ObservableObject {
                 return true
             }()
             if canUseAlternate {
+                recoveryCount += 1
                 currentTrackFailedProviders.insert(currentSource)
                 container.sourceRouter.health.recordFailure(currentSource, reason: message)
                 refreshSourceHealth()
+                let excludedSnapshot = currentTrackFailedProviders
                 showToast("当前线路播放异常，正在无缝切换至\(alternate.displayName)…")
                 recoveryTask?.cancel()
                 recoveryTask = Task {
@@ -1846,24 +1870,27 @@ public final class MainViewModel: ObservableObject {
                         resumePositionMs: atMs,
                         resetRecovery: false,
                         preferredProvider: alternate,
-                        excludedProviders: currentTrackFailedProviders
+                        excludedProviders: excludedSnapshot
                     )
                 }
                 return
             }
         }
 
-        if recoveryCount < 3 {
-            recoveryCount += 1
-            showToast("网络波动，正在自动重连（\(recoveryCount)/3）…")
-            recoveryTask?.cancel()
-            recoveryTask = Task {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled, playingTrack?.id == track.id, player.wantsPlayback else { return }
-                startTrack(track, resumePositionMs: atMs, resetRecovery: false)
-            }
-        } else {
-            showToast(message)
+        recoveryCount += 1
+        showToast("网络波动，正在自动重连（\(recoveryCount)/3）…")
+        let failedSnapshot = currentTrackFailedProviders
+        recoveryTask?.cancel()
+        recoveryTask = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, playingTrack?.id == track.id, player.wantsPlayback else { return }
+            startTrack(
+                track,
+                resumePositionMs: atMs,
+                resetRecovery: false,
+                preferredProvider: currentSource == .local ? nil : currentSource,
+                excludedProviders: failedSnapshot.subtracting([currentSource])
+            )
         }
     }
 
@@ -2221,7 +2248,11 @@ public final class MainViewModel: ObservableObject {
         _ = container.rememberPosition(track: track, positionSeconds: sec)
         refreshLocalPositions()
 
-        guard signedIn, !track.albumKey.isEmpty else { return }
+        // 备用源播放中或喜马拉雅账号处于风控冷却时，仅保存本地断点，不上报喜马拉雅云端历史（防止无扣时云历史加重风控）
+        guard signedIn,
+              playingSourceProvider != .tingyou,
+              !container.isAccountInCooldown(container.activeAccount),
+              !track.albumKey.isEmpty else { return }
         let startMs = trackStartedAtMs > 0 ? trackStartedAtMs : ServerClock.shared.now()
         let endMs = max(startMs, ServerClock.shared.now())
         let account = container.activeAccount

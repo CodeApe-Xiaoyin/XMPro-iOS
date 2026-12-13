@@ -185,6 +185,49 @@ public final class PlaybackSourceRouter {
         return order.filter { !excludedProviders.contains($0) }
     }
 
+    /// 判断某次错误是否应当计入该播放源的健康熔断（区分“服务故障/风控”与“未登录/单集未收录”）。
+    public static func healthImpact(
+        for error: Error,
+        provider: AudioSourceProvider,
+        signedIn: Bool
+    ) -> (shouldRecordFailure: Bool, immediateCooldownSeconds: TimeInterval?) {
+        if error is CancellationError { return (false, nil) }
+        if let urlErr = error as? URLError, urlErr.code == .cancelled { return (false, nil) }
+
+        guard let xm = error as? XmlyError else {
+            return (true, nil)
+        }
+
+        switch provider {
+        case .ximalaya:
+            switch xm.code {
+            case "rate_limited":
+                return (true, max(xm.retryAfter ?? 3600, 1800))
+            case "login_required", "missing_account", "permission_denied", "preview_only", "quota_rejected":
+                // 未登录或单曲无权限属于业务权限切换，不代表喜马拉雅服务不可用
+                return (false, nil)
+            case "insufficient_quota":
+                return (signedIn, nil)
+            case "network", "http_error", "invalid_media", "invalid_authorization", "invalid_quota", "response_too_large":
+                return (true, nil)
+            default:
+                return (!xm.definitive, nil)
+            }
+        case .tingyou:
+            switch xm.code {
+            case "rate_limited":
+                return (true, max(xm.retryAfter ?? 300, 300))
+            case "tingyou_no_match", "tingyou_no_episode", "tingyou_not_found":
+                // 某张专辑未收录不应触发听友源整体熔断
+                return (false, nil)
+            default:
+                return (true, nil)
+            }
+        case .local:
+            return (false, nil)
+        }
+    }
+
     public static func isFailoverEligibleError(_ error: Error) -> Bool {
         if error is CancellationError { return false }
         if let urlErr = error as? URLError, urlErr.code == .cancelled { return false }

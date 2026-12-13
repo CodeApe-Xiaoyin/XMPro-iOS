@@ -61,8 +61,8 @@ public struct RootShellView: View {
             legacyGlassTabShell
             #endif
 
-            // Toast overlay
-            if let toast = vm.toastMessage {
+            // Toast overlay (when full-screen player is closed; PlayerFullSheet renders its own overlay)
+            if !vm.playerOpen, let toast = vm.toastMessage {
                 ToastBanner(message: toast)
                     .padding(.bottom, vm.playingTitle != nil ? 156 : 86)
                     .zIndex(90)
@@ -77,7 +77,7 @@ public struct RootShellView: View {
             nowPlayingPresentedView
         }
         .onChange(of: vm.destination) { newDest in
-            if newDest == .listening {
+            if newDest == .listening && vm.signedIn {
                 Task { await vm.refreshHistory() }
             }
         }

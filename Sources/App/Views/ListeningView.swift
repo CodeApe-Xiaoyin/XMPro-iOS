@@ -54,9 +54,6 @@ public struct ListeningView: View {
             if let first = vm.listeningTabOrder.first, !vm.listeningTabOrder.contains(selectedTab) {
                 selectedTab = first
             }
-            if vm.signedIn {
-                Task { await vm.refreshHistory() }
-            }
         }
         .sheet(isPresented: $showTabOrderSheet) {
             ListeningTabOrderSheet(vm: vm)

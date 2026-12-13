@@ -183,8 +183,8 @@ final class XMProE2EUITests: XCTestCase {
         aboutRow.tap()
         let aboutTitle = app.staticTexts["XMPro for iOS"]
         XCTAssertTrue(aboutTitle.waitForExistence(timeout: 8), "About view should open")
-        let versionLabel = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'v0.1.24 (b37)'")).firstMatch
-        XCTAssertTrue(versionLabel.waitForExistence(timeout: 8), "About view should display dynamic Build 37 version tag")
+        let versionLabel = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'v0.1.24 (b38)'")).firstMatch
+        XCTAssertTrue(versionLabel.waitForExistence(timeout: 8), "About view should display dynamic Build 38 version tag")
         saveShot("audit_b36_09_about")
 
         // 11. Background & foreground lifecycle verification while audio plays

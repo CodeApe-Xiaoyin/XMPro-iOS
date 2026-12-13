@@ -686,4 +686,70 @@ final class XMProCoreTests: XCTestCase {
         let http = try XCTUnwrap(resp as? HTTPURLResponse)
         XCTAssertEqual(http.statusCode, 200)
     }
+
+    func testHealthImpactDistinguishesAuthFromServiceOutage() {
+        // Unauthenticated / single-track entitlement errors must NOT poison Ximalaya health
+        for code in ["login_required", "missing_account", "permission_denied", "preview_only", "quota_rejected"] {
+            let impact = PlaybackSourceRouter.healthImpact(
+                for: XmlyError(code, "auth", definitive: true),
+                provider: .ximalaya,
+                signedIn: false
+            )
+            XCTAssertFalse(impact.shouldRecordFailure, "\(code) should not degrade Ximalaya circuit breaker")
+        }
+
+        // Real Ximalaya rate_limited must trigger immediate cooldown
+        let rlImpact = PlaybackSourceRouter.healthImpact(
+            for: XmlyError("rate_limited", "频繁", retryAfter: 7200, definitive: true),
+            provider: .ximalaya,
+            signedIn: true
+        )
+        XCTAssertTrue(rlImpact.shouldRecordFailure)
+        XCTAssertEqual(rlImpact.immediateCooldownSeconds, 7200)
+
+        // Tingyou catalog misses must NOT trip Tingyou circuit breaker, while HTTP 429 must
+        for code in ["tingyou_no_match", "tingyou_no_episode", "tingyou_not_found"] {
+            let impact = PlaybackSourceRouter.healthImpact(
+                for: XmlyError(code, "missing", definitive: true),
+                provider: .tingyou,
+                signedIn: false
+            )
+            XCTAssertFalse(impact.shouldRecordFailure)
+        }
+        let ty429 = PlaybackSourceRouter.healthImpact(
+            for: XmlyError("rate_limited", "429", retryAfter: 300, definitive: true),
+            provider: .tingyou,
+            signedIn: false
+        )
+        XCTAssertTrue(ty429.shouldRecordFailure)
+        XCTAssertEqual(ty429.immediateCooldownSeconds, 300)
+    }
+
+    func testTingyouMatcherPreservesInTitleNumbersAndMatchesUnnumberedCrosstalk() throws {
+        // Must preserve meaningful numbers inside chapter subtitles (e.g. "1999", "3号基地")
+        let sub1 = TingyouMatcher.extractChapterSubtitle("灵境行者 第58集 1999 惊变", albumCore: "灵境行者")
+        XCTAssertEqual(sub1, "1999惊变")
+
+        let sub2 = TingyouMatcher.extractChapterSubtitle("0058. 3号基地危机", albumCore: "")
+        XCTAssertEqual(sub2, "3号基地危机")
+
+        // Unnumbered crosstalk album: exact subtitle match at index 42 must beat unrelated index 1 with identical duration
+        let chapters = [
+            TingyouChapter(id: "1", index: 1, title: "《卖布头》经典相声", duration: 2250),
+            TingyouChapter(id: "2", index: 2, title: "《报菜名》经典相声", duration: 1800),
+            TingyouChapter(id: "42", index: 42, title: "怯富贵", duration: 0),
+        ]
+        let track = try Track(
+            rawId: "112233",
+            title: "《怯富贵》郭德纲 x 于谦 | 谦哥家里有钱",
+            artist: "郭德纲",
+            album: "郭德纲于谦相声合集",
+            albumId: "8888",
+            duration: 2256,
+            officialPosition: 1,
+            isPaid: false
+        )
+        let matched = try XCTUnwrap(TingyouMatcher.matchChapter(chapters: chapters, track: track))
+        XCTAssertEqual(matched.chapter.index, 42)
+    }
 }

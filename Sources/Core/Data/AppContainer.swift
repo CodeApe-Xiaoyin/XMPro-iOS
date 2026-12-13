@@ -90,17 +90,26 @@ public final class AppContainer {
                     if error.code == "rate_limited", let identity {
                         let delay = error.retryAfter ?? 3600
                         self.recordRateLimit(identity: identity, retryAfter: delay)
-                        sourceRouter.health.recordFailure(.ximalaya, immediateCooldownSeconds: max(delay, 1800), reason: error.localizedDescription)
                     } else if error.code == "insufficient_quota", let identity {
                         self.markQuotaExhausted(identity: identity)
-                    } else if PlaybackSourceRouter.isFailoverEligibleError(error) {
-                        sourceRouter.health.recordFailure(.ximalaya, reason: error.localizedDescription)
+                    }
+                    let impact = PlaybackSourceRouter.healthImpact(for: error, provider: .ximalaya, signedIn: signedIn)
+                    if impact.shouldRecordFailure {
+                        sourceRouter.health.recordFailure(
+                            .ximalaya,
+                            immediateCooldownSeconds: impact.immediateCooldownSeconds,
+                            reason: error.localizedDescription
+                        )
                     }
                     if !hasFallback || !PlaybackSourceRouter.isFailoverEligibleError(error) {
                         throw error
                     }
                 } catch {
                     lastError = error
+                    let impact = PlaybackSourceRouter.healthImpact(for: error, provider: .ximalaya, signedIn: signedIn)
+                    if impact.shouldRecordFailure {
+                        sourceRouter.health.recordFailure(.ximalaya, reason: error.localizedDescription)
+                    }
                     if !hasFallback || !PlaybackSourceRouter.isFailoverEligibleError(error) {
                         throw error
                     }
@@ -113,9 +122,13 @@ public final class AppContainer {
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
-                    let code = (error as? XmlyError)?.code ?? ""
-                    if code != "tingyou_no_match" && code != "tingyou_no_episode" {
-                        sourceRouter.health.recordFailure(.tingyou, reason: error.localizedDescription)
+                    let impact = PlaybackSourceRouter.healthImpact(for: error, provider: .tingyou, signedIn: signedIn)
+                    if impact.shouldRecordFailure {
+                        sourceRouter.health.recordFailure(
+                            .tingyou,
+                            immediateCooldownSeconds: impact.immediateCooldownSeconds,
+                            reason: error.localizedDescription
+                        )
                     }
                     if lastError == nil { lastError = error }
                     if !hasFallback { throw lastError ?? error }

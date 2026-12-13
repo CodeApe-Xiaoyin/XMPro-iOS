@@ -64,6 +64,7 @@ public final class TingyouClient {
     private let sessionId: String
     private let lock = NSLock()
     private var session: URLSession
+    private var preferredOriginIndex: Int = 0
 
     private struct CachedMatch {
         let candidates: [TingyouAlbum]
@@ -176,10 +177,12 @@ public final class TingyouClient {
         }
 
         var lastError: Error?
-        let activeSession: URLSession = lock.withLock { session }
+        let (activeSession, startIdx): (URLSession, Int) = lock.withLock { (session, preferredOriginIndex) }
+        let orderedIndices = (0..<Self.origins.count).map { (startIdx + $0) % Self.origins.count }
 
-        for (idx, origin) in Self.origins.enumerated() {
+        for (step, originIdx) in orderedIndices.enumerated() {
             try Task.checkCancellation()
+            let origin = Self.origins[originIdx]
             var req = URLRequest(url: url)
             req.httpMethod = method
             for (k, v) in apiHeaders(origin: origin, isPost: method == "POST") {
@@ -192,6 +195,10 @@ public final class TingyouClient {
                 try Task.checkCancellation()
                 guard let http = response as? HTTPURLResponse else {
                     throw XmlyError("network", "听友源响应无效")
+                }
+                if http.statusCode == 429 {
+                    let retrySec = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init) ?? 300
+                    throw XmlyError("rate_limited", "听友源请求频繁，请稍后再试", retryAfter: max(60, retrySec), definitive: true)
                 }
                 if http.statusCode == 404 || http.statusCode >= 500 {
                     throw XmlyError("http_error", "听友源 HTTP \(http.statusCode)")
@@ -215,6 +222,7 @@ public final class TingyouClient {
                    obj["play_url"] == nil {
                     throw XmlyError("tingyou_error", detail, definitive: true)
                 }
+                lock.withLock { preferredOriginIndex = originIdx }
                 return obj
             } catch is CancellationError {
                 throw CancellationError()
@@ -222,7 +230,7 @@ public final class TingyouClient {
                 throw CancellationError()
             } catch {
                 lastError = error
-                let isLastOrigin = (idx == Self.origins.count - 1)
+                let isLastOrigin = (step == orderedIndices.count - 1)
                 if isLastOrigin { throw error }
                 if let xmErr = error as? XmlyError, xmErr.definitive {
                     throw error
@@ -346,9 +354,10 @@ public final class TingyouClient {
                     coverUrl: track.coverUrl ?? candidate.coverUrl,
                     intro: track.intro
                 )) ?? track
+                let winningOrigin: String = lock.withLock { Self.origins[preferredOriginIndex] }
                 return ResolvedAudio(
                     url: url,
-                    headers: Self.streamHeaders(),
+                    headers: Self.streamHeaders(origin: winningOrigin),
                     requiresReward: false,
                     track: enriched,
                     actualQuality: "tingyou_aac",
@@ -389,34 +398,35 @@ public final class TingyouClient {
         }
 
         var pool: [TingyouAlbum] = try await search(keyword: coreTitle, page: 1)
-        var ranked = TingyouMatcher.rankAlbums(
+        // 缓存与具体集号无关的候选集合，避免高集号超出收录范围时把整张专辑错误标记为未命中
+        var episodeAgnostic = TingyouMatcher.rankAlbums(
             candidates: pool,
             ximalayaTitle: rawAlbumTitle,
             ximalayaArtist: artist,
             expectedTotal: albumTotal,
-            targetEpisode: targetEpisode
+            targetEpisode: nil
         )
 
-        // 若核心词命中率低且存在更短标题或主播名组合，再做一次精准检索
-        if ranked.isEmpty {
+        // 若核心词命中率低且存在更短标题，再做一次精准检索
+        if episodeAgnostic.isEmpty {
             let shorter = TingyouMatcher.fallbackSearchKeyword(rawAlbumTitle, coreTitle: coreTitle)
             if let shorter, shorter != coreTitle {
                 let extra = (try? await search(keyword: shorter, page: 1)) ?? []
                 if !extra.isEmpty {
                     let existing = Set(pool.map { $0.id })
                     pool.append(contentsOf: extra.filter { !existing.contains($0.id) })
-                    ranked = TingyouMatcher.rankAlbums(
+                    episodeAgnostic = TingyouMatcher.rankAlbums(
                         candidates: pool,
                         ximalayaTitle: rawAlbumTitle,
                         ximalayaArtist: artist,
                         expectedTotal: albumTotal,
-                        targetEpisode: targetEpisode
+                        targetEpisode: nil
                     )
                 }
             }
         }
 
-        let topToCache = Array(ranked.prefix(4))
+        let topToCache = Array(episodeAgnostic.prefix(6))
         lock.withLock {
             if albumMatchCache.count >= Self.maxAlbumCacheEntries {
                 if let oldestKey = albumMatchCache.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
@@ -425,7 +435,13 @@ public final class TingyouClient {
             }
             albumMatchCache[cacheKey] = CachedMatch(candidates: topToCache, cachedAt: now)
         }
-        return topToCache
+        return TingyouMatcher.rankAlbums(
+            candidates: topToCache,
+            ximalayaTitle: rawAlbumTitle,
+            ximalayaArtist: artist,
+            expectedTotal: albumTotal,
+            targetEpisode: targetEpisode
+        )
     }
 
     private func cachedChapters(for albumId: String) -> [TingyouChapter]? {
@@ -530,7 +546,7 @@ public enum TingyouMatcher {
     public static let minimumChapterScore = 50
 
     private static let leadingBracketRegex = try! NSRegularExpression(pattern: #"^(?:【[^】]{1,18}】|\[[^\]]{1,18}\]|\([^)]{1,18}\)|（[^）]{1,18}）)\s*"#)
-    private static let episodePrefixRegex = try! NSRegularExpression(pattern: #"(?:第\s*\d+\s*[集话章回节讲期部]|(?:ep|episode|vol)\.?\s*\d+|\b\d{1,5}\b\s*[.\-、:：\s])"#, options: .caseInsensitive)
+    private static let episodePrefixRegex = try! NSRegularExpression(pattern: #"(?:第\s*\d+\s*[集话章回节讲期部]|(?:ep|episode|vol)\.?\s*\d+|^\s*\d{1,5}\s*[.\-、:：\s]+)"#, options: .caseInsensitive)
     private static let variantKeywords = ["同款", "粤语", "方言", "闽南语", "四川话", "东北话", "解说", "精简版", "非完整", "速听", "广播体操", "伴奏"]
     private static let noiseSegments = ["免费", "爆更", "爆更版", "vip", "有声小说", "多人有声剧", "精品多人剧", "有声剧", "广播剧", "多人剧", "精品", "完结", "全集", "无删减", "正版"]
 
@@ -732,16 +748,18 @@ public enum TingyouMatcher {
     public static func extractChapterSubtitle(_ title: String, albumCore: String) -> String {
         var work = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !albumCore.isEmpty {
-            let coreNorm = normalize(albumCore)
-            let workLower = work.precomposedStringWithCompatibilityMapping
-            if workLower.hasPrefix(albumCore) {
-                work = String(workLower.dropFirst(albumCore.count))
-            } else if !coreNorm.isEmpty {
-                // 移除标题开头带括号/书名号的专辑名
-                work = work.replacingOccurrences(of: "《\(albumCore)》", with: "")
-                work = work.replacingOccurrences(of: albumCore, with: "")
+            let foldedCore = albumCore.precomposedStringWithCompatibilityMapping.lowercased()
+            let foldedWork = work.precomposedStringWithCompatibilityMapping.lowercased()
+            if foldedWork.hasPrefix(foldedCore) {
+                work = String(foldedWork.dropFirst(foldedCore.count))
+            } else {
+                // 移除标题中带括号/书名号的专辑名
+                work = foldedWork
+                    .replacingOccurrences(of: "《\(foldedCore)》", with: "")
+                    .replacingOccurrences(of: foldedCore, with: "")
             }
         }
+        work = work.trimmingCharacters(in: .whitespacesAndNewlines)
         let range = NSRange(work.startIndex..<work.endIndex, in: work)
         work = episodePrefixRegex.stringByReplacingMatches(in: work, range: range, withTemplate: " ")
         return normalize(work)
@@ -775,6 +793,7 @@ public enum TingyouMatcher {
 
             let chSub = extractChapterSubtitle(ch.title, albumCore: albumCore)
             var subtitleMatched = false
+            var subtitleContradicted = false
             if targetSub.count >= 2 && chSub.count >= 2 {
                 if targetSub == chSub {
                     score += (epMatchesHint || epMatchesIndex) ? 65 : 115
@@ -782,11 +801,21 @@ public enum TingyouMatcher {
                 } else if targetSub.count >= 3 && chSub.count >= 3 && (chSub.contains(targetSub) || targetSub.contains(chSub)) {
                     score += 80
                     subtitleMatched = true
+                } else if !epMatchesHint && targetSub.count >= 3 && chSub.count >= 3 {
+                    // 无显式“第N集”标题（如相声/单口专辑）且两段剧集名毫无重叠时，抑制纯序号巧合误匹配
+                    let shared = Set(targetSub).intersection(Set(chSub))
+                    if shared.isEmpty {
+                        subtitleContradicted = true
+                        score -= 35
+                    }
                 }
             }
 
             // 如果既没匹配集号又没匹配副标题，跳过避免误选无关章节
             if !subtitleMatched && !epMatchesHint && !epMatchesIndex {
+                continue
+            }
+            if subtitleContradicted && score < minimumChapterScore {
                 continue
             }
 
