@@ -171,20 +171,52 @@ public struct HomeView: View {
         let id: String
         let title: String
         let subtitle: String
-        let query: String
+        let spec: CollectionRouteSpec
         let icon: String
         let colors: [Color]
     }
 
     private let quickGenreTiles: [QuickGenreTile] = [
-        QuickGenreTile(id: "g1", title: "玄幻奇幻", subtitle: "修仙与异世", query: "玄幻", icon: "sparkles", colors: [Color(argb: 0xFF8C2CF8), Color(argb: 0xFF5B14C5)]),
-        QuickGenreTile(id: "g2", title: "悬疑惊悚", subtitle: "烧脑推理", query: "悬疑推理", icon: "eye.fill", colors: [Color(argb: 0xFFE11D48), Color(argb: 0xFF9F1239)]),
-        QuickGenreTile(id: "g3", title: "都市现代", subtitle: "逆袭职场", query: "都市", icon: "building.2.fill", colors: [Color(argb: 0xFF3B82F6), Color(argb: 0xFF1D4ED8)]),
-        QuickGenreTile(id: "g4", title: "相声评书", subtitle: "茶馆笑谈", query: "相声评书", icon: "theatermasks.fill", colors: [Color(argb: 0xFFF59E0B), Color(argb: 0xFFD97706)]),
-        QuickGenreTile(id: "g5", title: "历史人文", subtitle: "纵览古今", query: "历史", icon: "building.columns.fill", colors: [Color(argb: 0xFF6366F1), Color(argb: 0xFF3730A3)]),
-        QuickGenreTile(id: "g6", title: "言情古风", subtitle: "甜宠权谋", query: "言情", icon: "heart.fill", colors: [Color(argb: 0xFFEC4899), Color(argb: 0xFFBE185D)]),
-        QuickGenreTile(id: "g7", title: "商业财经", subtitle: "财商投资", query: "商业财经", icon: "chart.bar.fill", colors: [Color(argb: 0xFF10B981), Color(argb: 0xFF047857)]),
-        QuickGenreTile(id: "g8", title: "助眠冥想", subtitle: "舒缓放松", query: "助眠", icon: "moon.stars.fill", colors: [Color(argb: 0xFF0EA5E9), Color(argb: 0xFF0369A1)]),
+        QuickGenreTile(
+            id: "g1", title: "玄幻奇幻", subtitle: "修仙与异世",
+            spec: CollectionRouteSpec(title: "玄幻奇幻", subtitle: "东方玄幻与异世大作", mode: .categoryHub, categoryId: 3, subcategory: "幻想", sort: 1, themePrimaryArgb: 0xFF8C2CF8, themeSecondaryArgb: 0xFF5B14C5, themeIcon: "sparkles"),
+            icon: "sparkles", colors: [Color(argb: 0xFF8C2CF8), Color(argb: 0xFF5B14C5)]
+        ),
+        QuickGenreTile(
+            id: "g2", title: "悬疑推理", subtitle: "烧脑探案",
+            spec: CollectionRouteSpec(title: "悬疑推理", subtitle: "高能烧脑与惊悚探案", mode: .categoryHub, categoryId: 3, subcategory: "悬疑", sort: 1, themePrimaryArgb: 0xFFE11D48, themeSecondaryArgb: 0xFF9F1239, themeIcon: "eye.fill"),
+            icon: "eye.fill", colors: [Color(argb: 0xFFE11D48), Color(argb: 0xFF9F1239)]
+        ),
+        QuickGenreTile(
+            id: "g3", title: "武侠仙侠", subtitle: "江湖经典",
+            spec: CollectionRouteSpec(title: "武侠仙侠", subtitle: "江湖豪情与修仙经典", mode: .categoryHub, categoryId: 3, subcategory: "武侠", sort: 1, themePrimaryArgb: 0xFFFF6B35, themeSecondaryArgb: 0xFFD92D20, themeIcon: "flame.fill"),
+            icon: "flame.fill", colors: [Color(argb: 0xFFFF6B35), Color(argb: 0xFFD92D20)]
+        ),
+        QuickGenreTile(
+            id: "g4", title: "都市现代", subtitle: "逆袭职场",
+            spec: CollectionRouteSpec(title: "都市现代", subtitle: "热血逆袭与职场人生", mode: .categoryHub, categoryId: 3, subcategory: "都市", sort: 1, themePrimaryArgb: 0xFF2563EB, themeSecondaryArgb: 0xFF1D4ED8, themeIcon: "building.2.fill"),
+            icon: "building.2.fill", colors: [Color(argb: 0xFF2563EB), Color(argb: 0xFF1D4ED8)]
+        ),
+        QuickGenreTile(
+            id: "g5", title: "相声评书", subtitle: "茶馆笑谈",
+            spec: CollectionRouteSpec(title: "相声评书", subtitle: "精选茶馆名家与口碑合集", mode: .categoryHub, categoryId: 12, subcategory: nil, sort: 1, themePrimaryArgb: 0xFFF59E0B, themeSecondaryArgb: 0xFFC96A04, themeIcon: "theatermasks.fill"),
+            icon: "theatermasks.fill", colors: [Color(argb: 0xFFF59E0B), Color(argb: 0xFFC96A04)]
+        ),
+        QuickGenreTile(
+            id: "g6", title: "历史人文", subtitle: "纵览古今",
+            spec: CollectionRouteSpec(title: "历史人文", subtitle: "品读历史与文化经典", mode: .categoryHub, categoryId: 9, subcategory: nil, sort: 1, themePrimaryArgb: 0xFF5856D6, themeSecondaryArgb: 0xFF342EA3, themeIcon: "building.columns.fill"),
+            icon: "building.columns.fill", colors: [Color(argb: 0xFF5856D6), Color(argb: 0xFF342EA3)]
+        ),
+        QuickGenreTile(
+            id: "g7", title: "商业财经", subtitle: "财商投资",
+            spec: CollectionRouteSpec(title: "商业财经", subtitle: "商界财经与投资洞察", mode: .categoryHub, categoryId: 8, subcategory: nil, sort: 1, themePrimaryArgb: 0xFF00B82B, themeSecondaryArgb: 0xFF008F1F, themeIcon: "chart.bar.fill"),
+            icon: "chart.bar.fill", colors: [Color(argb: 0xFF00B82B), Color(argb: 0xFF008F1F)]
+        ),
+        QuickGenreTile(
+            id: "g8", title: "助眠音乐", subtitle: "舒缓放松",
+            spec: CollectionRouteSpec(title: "助眠音乐", subtitle: "轻音乐与冥想疗愈", mode: .categoryHub, categoryId: 2, subcategory: "轻音乐", sort: 1, themePrimaryArgb: 0xFF0EA5E9, themeSecondaryArgb: 0xFF0369A1, themeIcon: "moon.stars.fill"),
+            icon: "moon.stars.fill", colors: [Color(argb: 0xFF0EA5E9), Color(argb: 0xFF0369A1)]
+        ),
     ]
 
     public var body: some View {
@@ -351,7 +383,7 @@ public struct HomeView: View {
                 subtitle: "基于热度与口碑精选",
                 albums: youMightLikeAlbums
             ) {
-                showCategoryPicker = true
+                vm.openCollection(.youMightLike)
             }
         }
 
@@ -449,7 +481,7 @@ public struct HomeView: View {
         let statsMap = allMergedStats
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: "探索更多内容", subtitle: "基于热度为你精选") {
-                showCategoryPicker = true
+                vm.openCollection(.exploreMore)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -492,8 +524,7 @@ public struct HomeView: View {
     private var vinylNewBooksShelf: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: "热门新书", subtitle: "近期高热上架好书") {
-                vm.selectCategorySort(2)
-                showCategoryPicker = true
+                vm.openCollection(.newBooks)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -542,7 +573,7 @@ public struct HomeView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: "热门榜单", subtitle: "喜马拉雅实时风向标") {
-                vm.openSearchWithQuery("热播榜")
+                vm.openCollection(.hotChart)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -555,6 +586,7 @@ public struct HomeView: View {
                             accent: palette.primary,
                             albums: hotAlbums,
                             stats: statsMap,
+                            onOpenChart: { vm.openCollection(.hotChart) },
                             onSelectAlbum: { vm.openAlbum(albumId: $0.id, seed: $0) }
                         )
                     }
@@ -566,6 +598,7 @@ public struct HomeView: View {
                             accent: Color(argb: 0xFF3B82F6),
                             albums: risingAlbums,
                             stats: statsMap,
+                            onOpenChart: { vm.openCollection(.risingChart) },
                             onSelectAlbum: { vm.openAlbum(albumId: $0.id, seed: $0) }
                         )
                     }
@@ -577,6 +610,7 @@ public struct HomeView: View {
                             accent: Color(argb: 0xFFE11D48),
                             albums: topScoredAlbums,
                             stats: statsMap,
+                            onOpenChart: { vm.openCollection(.highScoreChart) },
                             onSelectAlbum: { vm.openAlbum(albumId: $0.id, seed: $0) }
                         )
                     }
@@ -618,7 +652,14 @@ public struct HomeView: View {
     private func genreBookShelfSection(_ shelf: HomeEditorialShelf) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: shelf.title, subtitle: shelf.subtitle) {
-                vm.openSearchWithQuery(shelf.query)
+                vm.openCollection(CollectionRouteSpec(
+                    title: shelf.title,
+                    subtitle: shelf.subtitle,
+                    mode: .categoryHub,
+                    categoryId: shelf.categoryId,
+                    subcategory: shelf.subcategory,
+                    sort: shelf.sort
+                ))
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -654,7 +695,17 @@ public struct HomeView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: "相声评书", subtitle: "精选茶馆名家与口碑合集") {
-                vm.openSearchWithQuery("相声评书")
+                vm.openCollection(CollectionRouteSpec(
+                    title: "相声评书",
+                    subtitle: "精选茶馆名家与口碑合集",
+                    mode: .categoryHub,
+                    categoryId: 12,
+                    subcategory: nil,
+                    sort: 1,
+                    themePrimaryArgb: 0xFFF59E0B,
+                    themeSecondaryArgb: 0xFFC96A04,
+                    themeIcon: "theatermasks.fill"
+                ))
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -703,7 +754,7 @@ public struct HomeView: View {
                         VStack(spacing: 10) {
                             ForEach(pair) { tile in
                                 Button {
-                                    vm.openSearchWithQuery(tile.query)
+                                    vm.openCollection(tile.spec)
                                 } label: {
                                     HStack(spacing: 11) {
                                         ZStack {
@@ -978,6 +1029,7 @@ public struct HomeView: View {
             }
         }
         .padding(.horizontal, 16)
+        .contentShape(Rectangle())
 
         return Group {
             if let action {
@@ -1286,15 +1338,14 @@ private struct PastelChartCard: View {
     let accent: Color
     let albums: [Album]
     let stats: [String: HomeAlbumStats]
+    let onOpenChart: () -> Void
     let onSelectAlbum: (Album) -> Void
 
     @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(spacing: 14) {
-            Button {
-                if let first = albums.first { onSelectAlbum(first) }
-            } label: {
+            Button(action: onOpenChart) {
                 VStack(spacing: 14) {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.left")
@@ -1333,6 +1384,8 @@ private struct PastelChartCard: View {
                     }
                     .frame(height: 86)
                 }
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -1366,6 +1419,21 @@ private struct PastelChartCard: View {
                     .buttonStyle(.plain)
                 }
             }
+
+            Divider().opacity(0.35)
+
+            Button(action: onOpenChart) {
+                HStack(spacing: 4) {
+                    Text("查看完整榜单")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .foregroundStyle(accent)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .padding(16)
         .frame(width: 284)

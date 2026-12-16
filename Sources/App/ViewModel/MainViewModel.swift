@@ -4,9 +4,120 @@ import Foundation
 import SwiftUI
 import UIKit
 
+public struct CollectionRouteSpec: Hashable {
+    public enum Mode: String, Hashable {
+        /// 榜单样式：2 列封面 + 1、2、3、4 名次编号，右上角提供「所有类别 ⌄」切换
+        case chart
+        /// Apple 播客分类落地页：全出血彩色渐变横幅 + 热门节目排行横向轮播 + 更多<分类>内容声波子卡 + 精选/最新上架轮播
+        case categoryHub
+        /// 2 列平面精选网格列表（用于「精选 ›」「最新上架 ›」「子分类」及首页探索合集）
+        case grid
+    }
+
+    public let title: String
+    public let subtitle: String?
+    public let mode: Mode
+    public let categoryId: Int
+    public let subcategory: String?
+    public let sort: Int
+    public let includeHomeRanking: Bool
+    public let highScoreFirst: Bool
+    public let themePrimaryArgb: UInt32?
+    public let themeSecondaryArgb: UInt32?
+    public let themeIcon: String?
+
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        mode: Mode,
+        categoryId: Int,
+        subcategory: String? = nil,
+        sort: Int = 1,
+        includeHomeRanking: Bool = false,
+        highScoreFirst: Bool = false,
+        themePrimaryArgb: UInt32? = nil,
+        themeSecondaryArgb: UInt32? = nil,
+        themeIcon: String? = nil
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.mode = mode
+        self.categoryId = categoryId
+        self.subcategory = subcategory
+        self.sort = sort
+        self.includeHomeRanking = includeHomeRanking
+        self.highScoreFirst = highScoreFirst
+        self.themePrimaryArgb = themePrimaryArgb
+        self.themeSecondaryArgb = themeSecondaryArgb
+        self.themeIcon = themeIcon
+    }
+
+    public var favoriteKey: String {
+        "\(categoryId):\(subcategory ?? "all")"
+    }
+
+    public static let hotChart = CollectionRouteSpec(
+        title: "热播总榜",
+        subtitle: "喜马拉雅热门节目排行",
+        mode: .chart,
+        categoryId: 3,
+        subcategory: nil,
+        sort: 1,
+        includeHomeRanking: true
+    )
+
+    public static let risingChart = CollectionRouteSpec(
+        title: "新书飙升榜",
+        subtitle: "近期热门新上架节目",
+        mode: .chart,
+        categoryId: 3,
+        subcategory: nil,
+        sort: 2
+    )
+
+    public static let highScoreChart = CollectionRouteSpec(
+        title: "高分口碑榜",
+        subtitle: "高评分口碑精选节目",
+        mode: .chart,
+        categoryId: 3,
+        subcategory: nil,
+        sort: 1,
+        highScoreFirst: true
+    )
+
+    public static let newBooks = CollectionRouteSpec(
+        title: "热门新书",
+        subtitle: "近期高热上架好书",
+        mode: .grid,
+        categoryId: 3,
+        subcategory: nil,
+        sort: 2
+    )
+
+    public static let exploreMore = CollectionRouteSpec(
+        title: "探索更多内容",
+        subtitle: "精选高分有声好书",
+        mode: .grid,
+        categoryId: 3,
+        subcategory: nil,
+        sort: 1,
+        includeHomeRanking: true
+    )
+
+    public static let youMightLike = CollectionRouteSpec(
+        title: "你可能还喜欢",
+        subtitle: "基于热度与口碑精选",
+        mode: .grid,
+        categoryId: 3,
+        subcategory: nil,
+        sort: 0
+    )
+}
+
 public enum AppRoute: Hashable {
     case album(id: String, seed: Album?)
     case customAlbum(id: String)
+    case collection(CollectionRouteSpec)
     case user(uid: String)
 }
 
@@ -103,7 +214,9 @@ public struct HomeEditorialShelf: Identifiable {
     public let id: String
     public let title: String
     public let subtitle: String
-    public let query: String
+    public let categoryId: Int
+    public let subcategory: String?
+    public let sort: Int
     public let albums: [Album]
     public let stats: [String: HomeAlbumStats]
 }
@@ -139,6 +252,9 @@ public final class MainViewModel: ObservableObject {
     @Published public var customAlbums: [CustomPodcastAlbum] = []
     @Published public var customAlbumImporting: Bool = false
     @Published public var customAlbumRefreshingId: String?
+    @Published public var favoriteCategoryKeys: Set<String> = Set(
+        UserDefaults.standard.stringArray(forKey: "xmpro.favoriteCategoryKeys") ?? []
+    )
 
     // MARK: - Appearance
     @Published public var themeMode: String = "system"
@@ -954,20 +1070,22 @@ public final class MainViewModel: ObservableObject {
         let historyCatId = flatCats.first(where: { $0.name.contains("历史") })?.id ?? 9
 
         let fantasySub = pickSub(["幻想", "仙侠幻想", "玄幻"])
+        let wuxiaSub = pickSub(["武侠"])
         let suspenseSub = pickSub(["悬疑", "悬疑推理"])
         let urbanSub = pickSub(["都市", "都市重生"])
         let romanceSub = pickSub(["言情", "古风言情"])
 
         async let newBooksReq = try? exp.categoryAlbums(categoryId: 3, subcategory: nil, sort: 2, page: 1, pageSize: 12)
         async let fantasyReq = try? exp.categoryAlbums(categoryId: 3, subcategory: fantasySub, sort: 1, page: 1, pageSize: 10)
+        async let wuxiaReq = try? exp.categoryAlbums(categoryId: 3, subcategory: wuxiaSub, sort: 1, page: 1, pageSize: 10)
         async let suspenseReq = try? exp.categoryAlbums(categoryId: 3, subcategory: suspenseSub, sort: 1, page: 1, pageSize: 10)
         async let urbanReq = try? exp.categoryAlbums(categoryId: 3, subcategory: urbanSub, sort: 1, page: 1, pageSize: 10)
         async let romanceReq = try? exp.categoryAlbums(categoryId: 3, subcategory: romanceSub, sort: 1, page: 1, pageSize: 10)
         async let historyReq = try? exp.categoryAlbums(categoryId: historyCatId, subcategory: nil, sort: 1, page: 1, pageSize: 10)
         async let crosstalkReq = try? exp.categoryAlbums(categoryId: crosstalkCatId, subcategory: nil, sort: 1, page: 1, pageSize: 10)
 
-        let (newBooks, fantasy, suspense, urban, romance, history, crosstalk) = await (
-            newBooksReq, fantasyReq, suspenseReq, urbanReq, romanceReq, historyReq, crosstalkReq
+        let (newBooks, fantasy, wuxia, suspense, urban, romance, history, crosstalk) = await (
+            newBooksReq, fantasyReq, wuxiaReq, suspenseReq, urbanReq, romanceReq, historyReq, crosstalkReq
         )
         guard !Task.isCancelled else { return }
 
@@ -985,10 +1103,24 @@ public final class MainViewModel: ObservableObject {
             shelves.append(HomeEditorialShelf(
                 id: "fantasy",
                 title: "玄幻奇幻",
-                subtitle: "东方玄幻与仙侠大作",
-                query: "玄幻",
+                subtitle: "东方玄幻与异世大作",
+                categoryId: 3,
+                subcategory: fantasySub,
+                sort: 1,
                 albums: fantasy.albums,
                 stats: fantasy.stats
+            ))
+        }
+        if let wuxia, !wuxia.albums.isEmpty {
+            shelves.append(HomeEditorialShelf(
+                id: "wuxia",
+                title: "武侠仙侠",
+                subtitle: "江湖豪情与修仙经典",
+                categoryId: 3,
+                subcategory: wuxiaSub,
+                sort: 1,
+                albums: wuxia.albums,
+                stats: wuxia.stats
             ))
         }
         if let suspense, !suspense.albums.isEmpty {
@@ -996,7 +1128,9 @@ public final class MainViewModel: ObservableObject {
                 id: "suspense",
                 title: "悬疑推理",
                 subtitle: "高能烧脑与惊悚探案",
-                query: "悬疑推理",
+                categoryId: 3,
+                subcategory: suspenseSub,
+                sort: 1,
                 albums: suspense.albums,
                 stats: suspense.stats
             ))
@@ -1006,7 +1140,9 @@ public final class MainViewModel: ObservableObject {
                 id: "urban",
                 title: "都市现代",
                 subtitle: "热血逆袭与职场人生",
-                query: "都市",
+                categoryId: 3,
+                subcategory: urbanSub,
+                sort: 1,
                 albums: urban.albums,
                 stats: urban.stats
             ))
@@ -1016,7 +1152,9 @@ public final class MainViewModel: ObservableObject {
                 id: "history",
                 title: "历史人文",
                 subtitle: "品读历史与文化经典",
-                query: "历史",
+                categoryId: historyCatId,
+                subcategory: nil,
+                sort: 1,
                 albums: history.albums,
                 stats: history.stats
             ))
@@ -1026,7 +1164,9 @@ public final class MainViewModel: ObservableObject {
                 id: "romance",
                 title: "言情古风",
                 subtitle: "甜宠虐恋与权谋古韵",
-                query: "言情",
+                categoryId: 3,
+                subcategory: romanceSub,
+                sort: 1,
                 albums: romance.albums,
                 stats: romance.stats
             ))
@@ -1341,6 +1481,26 @@ public final class MainViewModel: ObservableObject {
         case .library: libraryPath.removeAll()
         case .search: searchPath.removeAll()
         }
+    }
+
+    public func openCollection(_ spec: CollectionRouteSpec) {
+        pushRoute(.collection(spec))
+    }
+
+    public func isCategoryFavorited(_ spec: CollectionRouteSpec) -> Bool {
+        favoriteCategoryKeys.contains(spec.favoriteKey)
+    }
+
+    public func toggleFavoriteCategory(_ spec: CollectionRouteSpec) {
+        let key = spec.favoriteKey
+        if favoriteCategoryKeys.contains(key) {
+            favoriteCategoryKeys.remove(key)
+            showToast("已取消收藏「\(spec.title)」")
+        } else {
+            favoriteCategoryKeys.insert(key)
+            showToast("已收藏分类「\(spec.title)」")
+        }
+        UserDefaults.standard.set(Array(favoriteCategoryKeys).sorted(), forKey: "xmpro.favoriteCategoryKeys")
     }
 
     public func openAlbum(albumId: String, seed: Album? = nil) {

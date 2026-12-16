@@ -15,7 +15,7 @@ public struct SearchTabView: View {
     private struct BrowseCategoryCard: Identifiable {
         let id: String
         let title: String
-        let query: String
+        let spec: CollectionRouteSpec
         let icon: String
         let colors: [Color]
     }
@@ -24,86 +24,86 @@ public struct SearchTabView: View {
         BrowseCategoryCard(
             id: "charts",
             title: "热门榜单",
-            query: "热播榜",
+            spec: .hotChart,
             icon: "chart.line.uptrend.xyaxis",
             colors: [Color(argb: 0xFFD946EF), Color(argb: 0xFF9333EA)]
         ),
         BrowseCategoryCard(
             id: "audiobooks",
             title: "有声小说",
-            query: "有声小说",
+            spec: CollectionRouteSpec(title: "有声小说", subtitle: "全站热门有声书", mode: .categoryHub, categoryId: 3, subcategory: nil, sort: 1, themePrimaryArgb: 0xFFFF5B37, themeSecondaryArgb: 0xFFD93226, themeIcon: "book.closed.fill"),
             icon: "book.closed.fill",
-            colors: [Color(argb: 0xFFFF7A45), Color(argb: 0xFFE53935)]
+            colors: [Color(argb: 0xFFFF5B37), Color(argb: 0xFFD93226)]
+        ),
+        BrowseCategoryCard(
+            id: "fantasy",
+            title: "玄幻奇幻",
+            spec: CollectionRouteSpec(title: "玄幻奇幻", subtitle: "东方玄幻与异世大作", mode: .categoryHub, categoryId: 3, subcategory: "幻想", sort: 1, themePrimaryArgb: 0xFF8C2CF8, themeSecondaryArgb: 0xFF5B14C5, themeIcon: "sparkles"),
+            icon: "sparkles",
+            colors: [Color(argb: 0xFF8C2CF8), Color(argb: 0xFF5B14C5)]
+        ),
+        BrowseCategoryCard(
+            id: "wuxia",
+            title: "武侠仙侠",
+            spec: CollectionRouteSpec(title: "武侠仙侠", subtitle: "江湖豪情与修仙经典", mode: .categoryHub, categoryId: 3, subcategory: "武侠", sort: 1, themePrimaryArgb: 0xFFFF6B35, themeSecondaryArgb: 0xFFD92D20, themeIcon: "flame.fill"),
+            icon: "flame.fill",
+            colors: [Color(argb: 0xFFFF6B35), Color(argb: 0xFFD92D20)]
         ),
         BrowseCategoryCard(
             id: "suspense",
             title: "悬疑推理",
-            query: "悬疑推理",
+            spec: CollectionRouteSpec(title: "悬疑推理", subtitle: "高能烧脑与惊悚探案", mode: .categoryHub, categoryId: 3, subcategory: "悬疑", sort: 1, themePrimaryArgb: 0xFFE11D48, themeSecondaryArgb: 0xFF9F1239, themeIcon: "eye.fill"),
             icon: "eye.fill",
             colors: [Color(argb: 0xFFE11D48), Color(argb: 0xFF9F1239)]
         ),
         BrowseCategoryCard(
-            id: "history",
-            title: "历史人文",
-            query: "历史",
-            icon: "building.columns.fill",
-            colors: [Color(argb: 0xFF6366F1), Color(argb: 0xFF3730A3)]
+            id: "urban",
+            title: "都市现代",
+            spec: CollectionRouteSpec(title: "都市现代", subtitle: "热血逆袭与职场人生", mode: .categoryHub, categoryId: 3, subcategory: "都市", sort: 1, themePrimaryArgb: 0xFF2563EB, themeSecondaryArgb: 0xFF1D4ED8, themeIcon: "building.2.fill"),
+            icon: "building.2.fill",
+            colors: [Color(argb: 0xFF2563EB), Color(argb: 0xFF1D4ED8)]
         ),
         BrowseCategoryCard(
             id: "crosstalk",
             title: "相声评书",
-            query: "相声评书",
+            spec: CollectionRouteSpec(title: "相声评书", subtitle: "精选茶馆名家与口碑合集", mode: .categoryHub, categoryId: 12, subcategory: nil, sort: 1, themePrimaryArgb: 0xFFF59E0B, themeSecondaryArgb: 0xFFC96A04, themeIcon: "theatermasks.fill"),
             icon: "theatermasks.fill",
-            colors: [Color(argb: 0xFF8C2CF8), Color(argb: 0xFF5B14C5)]
+            colors: [Color(argb: 0xFFF59E0B), Color(argb: 0xFFC96A04)]
+        ),
+        BrowseCategoryCard(
+            id: "history",
+            title: "历史人文",
+            spec: CollectionRouteSpec(title: "历史人文", subtitle: "品读历史与文化经典", mode: .categoryHub, categoryId: 9, subcategory: nil, sort: 1, themePrimaryArgb: 0xFF5856D6, themeSecondaryArgb: 0xFF342EA3, themeIcon: "building.columns.fill"),
+            icon: "building.columns.fill",
+            colors: [Color(argb: 0xFF5856D6), Color(argb: 0xFF342EA3)]
         ),
         BrowseCategoryCard(
             id: "business",
             title: "商业财经",
-            query: "商业财经",
+            spec: CollectionRouteSpec(title: "商业财经", subtitle: "商界财经与投资洞察", mode: .categoryHub, categoryId: 8, subcategory: nil, sort: 1, themePrimaryArgb: 0xFF00B82B, themeSecondaryArgb: 0xFF008F1F, themeIcon: "chart.bar.fill"),
             icon: "chart.bar.fill",
-            colors: [Color(argb: 0xFF10B981), Color(argb: 0xFF047857)]
-        ),
-        BrowseCategoryCard(
-            id: "tech",
-            title: "科技数码",
-            query: "科技",
-            icon: "cpu.fill",
-            colors: [Color(argb: 0xFF3B82F6), Color(argb: 0xFF1D4ED8)]
-        ),
-        BrowseCategoryCard(
-            id: "emotion",
-            title: "心理情感",
-            query: "心理情感",
-            icon: "heart.fill",
-            colors: [Color(argb: 0xFFEC4899), Color(argb: 0xFFBE185D)]
+            colors: [Color(argb: 0xFF00B82B), Color(argb: 0xFF008F1F)]
         ),
         BrowseCategoryCard(
             id: "sleep",
-            title: "助眠冥想",
-            query: "助眠",
+            title: "助眠音乐",
+            spec: CollectionRouteSpec(title: "助眠音乐", subtitle: "轻音乐与冥想疗愈", mode: .categoryHub, categoryId: 2, subcategory: "轻音乐", sort: 1, themePrimaryArgb: 0xFF0EA5E9, themeSecondaryArgb: 0xFF0369A1, themeIcon: "moon.stars.fill"),
             icon: "moon.stars.fill",
             colors: [Color(argb: 0xFF0EA5E9), Color(argb: 0xFF0369A1)]
         ),
         BrowseCategoryCard(
+            id: "drama",
+            title: "广播剧",
+            spec: CollectionRouteSpec(title: "广播剧", subtitle: "精品多人剧与声音剧场", mode: .categoryHub, categoryId: 15, subcategory: nil, sort: 1, themePrimaryArgb: 0xFFE0249A, themeSecondaryArgb: 0xFFA2146E, themeIcon: "waveform.circle.fill"),
+            icon: "waveform.circle.fill",
+            colors: [Color(argb: 0xFFE0249A), Color(argb: 0xFFA2146E)]
+        ),
+        BrowseCategoryCard(
             id: "kids",
             title: "儿童故事",
-            query: "儿童故事",
-            icon: "sparkles",
-            colors: [Color(argb: 0xFFF59E0B), Color(argb: 0xFFD97706)]
-        ),
-        BrowseCategoryCard(
-            id: "drama",
-            title: "影视原著",
-            query: "影视原著",
-            icon: "film.fill",
-            colors: [Color(argb: 0xFFEF4444), Color(argb: 0xFFB91C1C)]
-        ),
-        BrowseCategoryCard(
-            id: "podcast",
-            title: "播客精选",
-            query: "播客",
-            icon: "mic.fill",
-            colors: [Color(argb: 0xFF14B8A6), Color(argb: 0xFF0F766E)]
+            spec: CollectionRouteSpec(title: "儿童故事", subtitle: "睡前童话与科普启蒙", mode: .categoryHub, categoryId: 6, subcategory: nil, sort: 1, themePrimaryArgb: 0xFF10B981, themeSecondaryArgb: 0xFF047857, themeIcon: "face.smiling.fill"),
+            icon: "face.smiling.fill",
+            colors: [Color(argb: 0xFF10B981), Color(argb: 0xFF047857)]
         ),
     ]
 
@@ -257,8 +257,7 @@ public struct SearchTabView: View {
                 ForEach(browseCategories) { cat in
                     Button {
                         searchFocused = false
-                        vm.searchQuery = cat.query
-                        vm.performSearch(kind: "album")
+                        vm.openCollection(cat.spec)
                     } label: {
                         ZStack(alignment: .bottomLeading) {
                             LinearGradient(

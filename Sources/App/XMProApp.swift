@@ -264,6 +264,8 @@ public struct RootShellView: View {
             AlbumView(vm: vm, albumId: id, seedAlbum: seed)
         case .customAlbum(let id):
             CustomAlbumView(vm: vm, albumId: id)
+        case .collection(let spec):
+            CollectionBrowseView(vm: vm, spec: spec)
         case .user(let uid):
             UserPageView(vm: vm, uid: uid)
         }

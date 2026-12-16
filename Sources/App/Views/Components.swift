@@ -9,6 +9,7 @@ public struct CoverImage: View {
 
     @Environment(\.palette) private var palette
     @State private var loadedImage: UIImage?
+    @State private var loadedUrl: String?
     @State private var reloadToken: Int = 0
 
     public init(
@@ -23,14 +24,23 @@ public struct CoverImage: View {
         self.onImageLoaded = onImageLoaded
         if let urlString, !urlString.isEmpty {
             let px = Int(ceil(size * 2.0))
-            self._loadedImage = State(initialValue: ImageCache.shared.cachedImage(for: urlString, maxPixel: px))
+            if let hit = ImageCache.shared.cachedImage(for: urlString, maxPixel: px) {
+                self._loadedImage = State(initialValue: hit)
+                self._loadedUrl = State(initialValue: urlString)
+            }
         }
     }
 
     public var body: some View {
         let maxPixel = Int(ceil(size * 2.0))
+        let displayImage: UIImage? = {
+            if let img = loadedImage, loadedUrl == urlString {
+                return img
+            }
+            return urlString.flatMap { ImageCache.shared.cachedImage(for: $0, maxPixel: maxPixel) }
+        }()
         Group {
-            if let img = loadedImage ?? (urlString.flatMap { ImageCache.shared.cachedImage(for: $0, maxPixel: maxPixel) }) {
+            if let img = displayImage {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -42,25 +52,36 @@ public struct CoverImage: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .onReceive(NotificationCenter.default.publisher(for: .xmproPurgeCoverBitmaps)) { _ in
             loadedImage = nil
+            loadedUrl = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: .xmproRestoreCoverBitmaps)) { _ in
             reloadToken &+= 1
         }
         .onDisappear {
             loadedImage = nil
+            loadedUrl = nil
         }
         .task(id: "\(urlString ?? "")|\(reloadToken)") {
-            guard let urlString, !urlString.isEmpty else {
+            guard let targetUrl = urlString, !targetUrl.isEmpty else {
                 loadedImage = nil
+                loadedUrl = nil
                 return
             }
-            if let hit = ImageCache.shared.cachedImage(for: urlString, maxPixel: maxPixel) {
+            if loadedUrl != targetUrl {
+                loadedImage = nil
+                loadedUrl = nil
+            }
+            if let hit = ImageCache.shared.cachedImage(for: targetUrl, maxPixel: maxPixel) {
                 loadedImage = hit
+                loadedUrl = targetUrl
                 onImageLoaded?(hit)
                 return
             }
-            if let img = await ImageCache.shared.loadImage(urlString: urlString, maxPixel: maxPixel) {
+            if let img = await ImageCache.shared.loadImage(urlString: targetUrl, maxPixel: maxPixel),
+               !Task.isCancelled,
+               urlString == targetUrl {
                 loadedImage = img
+                loadedUrl = targetUrl
                 onImageLoaded?(img)
             }
         }
@@ -83,22 +104,31 @@ public struct SquareCoverImage: View {
 
     @Environment(\.palette) private var palette
     @State private var loadedImage: UIImage?
+    @State private var loadedUrl: String?
     @State private var reloadToken: Int = 0
 
     public init(urlString: String?, maxPixel: Int = 340, cornerRadius: CGFloat = 10) {
         self.urlString = urlString
         self.maxPixel = maxPixel
         self.cornerRadius = cornerRadius
-        if let urlString, !urlString.isEmpty {
-            self._loadedImage = State(initialValue: ImageCache.shared.cachedImage(for: urlString, maxPixel: maxPixel))
+        if let urlString, !urlString.isEmpty,
+           let hit = ImageCache.shared.cachedImage(for: urlString, maxPixel: maxPixel) {
+            self._loadedImage = State(initialValue: hit)
+            self._loadedUrl = State(initialValue: urlString)
         }
     }
 
     public var body: some View {
+        let displayImage: UIImage? = {
+            if let img = loadedImage, loadedUrl == urlString {
+                return img
+            }
+            return urlString.flatMap { ImageCache.shared.cachedImage(for: $0, maxPixel: maxPixel) }
+        }()
         Color.primary.opacity(0.06)
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                if let img = loadedImage ?? (urlString.flatMap { ImageCache.shared.cachedImage(for: $0, maxPixel: maxPixel) }) {
+                if let img = displayImage {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
@@ -111,19 +141,35 @@ public struct SquareCoverImage: View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onReceive(NotificationCenter.default.publisher(for: .xmproPurgeCoverBitmaps)) { _ in
                 loadedImage = nil
+                loadedUrl = nil
             }
             .onReceive(NotificationCenter.default.publisher(for: .xmproRestoreCoverBitmaps)) { _ in
                 reloadToken &+= 1
             }
-            .onDisappear { loadedImage = nil }
+            .onDisappear {
+                loadedImage = nil
+                loadedUrl = nil
+            }
             .task(id: "\(urlString ?? "")|\(reloadToken)") {
-                guard let urlString, !urlString.isEmpty else { loadedImage = nil; return }
-                if let hit = ImageCache.shared.cachedImage(for: urlString, maxPixel: maxPixel) {
-                    loadedImage = hit
+                guard let targetUrl = urlString, !targetUrl.isEmpty else {
+                    loadedImage = nil
+                    loadedUrl = nil
                     return
                 }
-                if let img = await ImageCache.shared.loadImage(urlString: urlString, maxPixel: maxPixel) {
+                if loadedUrl != targetUrl {
+                    loadedImage = nil
+                    loadedUrl = nil
+                }
+                if let hit = ImageCache.shared.cachedImage(for: targetUrl, maxPixel: maxPixel) {
+                    loadedImage = hit
+                    loadedUrl = targetUrl
+                    return
+                }
+                if let img = await ImageCache.shared.loadImage(urlString: targetUrl, maxPixel: maxPixel),
+                   !Task.isCancelled,
+                   urlString == targetUrl {
                     loadedImage = img
+                    loadedUrl = targetUrl
                 }
             }
     }

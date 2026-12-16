@@ -43,6 +43,20 @@ final class XMProE2EUITests: XCTestCase {
         sleep(3) // allow concurrent editorial genre shelves to settle
         saveShot("audit_b40_01_home")
 
+        // Verify tapping Home's "探索更多内容" opens native recommended grid with top-right "所有类别" filter (NOT 全部分类 popup!)
+        let exploreBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '探索更多内容'")).firstMatch
+        if exploreBtn.waitForExistence(timeout: 5) && exploreBtn.isHittable {
+            exploreBtn.tap()
+            let exploreNav = app.navigationBars["探索更多内容"]
+            XCTAssertTrue(exploreNav.waitForExistence(timeout: 8), "Tapping 探索更多内容 should push recommended grid page")
+            let exploreCatBtn = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS '所有类别' OR label CONTAINS '切换分类'")).firstMatch
+            XCTAssertTrue(exploreCatBtn.waitForExistence(timeout: 6), "Explore More page should have top-right category switcher pill")
+            sleep(2)
+            saveShot("audit_b41_07_explore_more")
+            let backFromExplore = app.navigationBars.buttons.element(boundBy: 0)
+            if backFromExplore.exists && backFromExplore.isHittable { backFromExplore.tap(); sleep(1) }
+        }
+
         // Scroll through Home storefront to visually verify all hybrid sections (Explore / Vinyl New Books / Pastel Charts / Large Artwork / Genre Shelves / Showcase)
         app.swipeUp()
         sleep(1)
@@ -51,6 +65,29 @@ final class XMProE2EUITests: XCTestCase {
         app.swipeUp()
         sleep(1)
         saveShot("audit_b40_01_home_scroll2")
+
+        // Verify tapping Home's PastelChartCard ("查看完整榜单") pushes the native ranked chart page directly,
+        // and tapping #1 album (e.g. 青山) shows the real official album poster (NOT Episode 1's scene thumbnail!)
+        let openFullChartBtn = app.buttons["查看完整榜单"].firstMatch
+        if openFullChartBtn.waitForExistence(timeout: 5) && openFullChartBtn.isHittable {
+            openFullChartBtn.tap()
+            let homeChartNav = app.navigationBars["热播总榜"]
+            XCTAssertTrue(homeChartNav.waitForExistence(timeout: 8), "Tapping Home chart card should open full 热播总榜 page")
+            sleep(2)
+            saveShot("audit_b41_00_home_chart_pushed")
+
+            let qingshanBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '青山'")).firstMatch
+            if qingshanBtn.waitForExistence(timeout: 5) && qingshanBtn.isHittable {
+                qingshanBtn.tap()
+                sleep(3)
+                saveShot("audit_b41_08_qingshan_cover")
+                let backFromAlbum = app.navigationBars.buttons.element(boundBy: 0)
+                if backFromAlbum.exists && backFromAlbum.isHittable { backFromAlbum.tap(); sleep(1) }
+            }
+
+            let backFromChart = app.navigationBars.buttons.element(boundBy: 0)
+            if backFromChart.exists && backFromChart.isHittable { backFromChart.tap(); sleep(1) }
+        }
 
         app.swipeUp()
         sleep(1)
@@ -66,14 +103,79 @@ final class XMProE2EUITests: XCTestCase {
         }
         sleep(1)
 
-        // 2. Switch to Search tab ("搜索") — verify vibrant 2-column category browse cards
+        // 2. Switch to Search tab ("搜索") — verify vibrant 2-column category browse cards open native bound lists!
         tapTab("搜索", in: app)
         let browseHeader = app.staticTexts["浏览分类"]
         XCTAssertTrue(browseHeader.waitForExistence(timeout: 8), "Search browse categories should appear")
         sleep(1)
-        saveShot("audit_b40_02_search_browse")
+        saveShot("audit_b41_01_search_browse")
 
-        // Perform live search ("郭德纲")
+        // 2a. Tap "热门榜单" -> verify native 2-column ranked chart page with "所有类别" filter opens (NOT keyword search!)
+        let hotChartCard = app.buttons["热门榜单"]
+        XCTAssertTrue(hotChartCard.waitForExistence(timeout: 5), "Hot chart browse card should exist")
+        hotChartCard.tap()
+        let chartNavTitle = app.navigationBars["热播总榜"]
+        XCTAssertTrue(chartNavTitle.waitForExistence(timeout: 8), "Tapping 热门榜单 should push native ranked chart page")
+        let chartFilterBtn = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS '所有类别' OR label CONTAINS '切换分类'")).firstMatch
+        XCTAssertTrue(chartFilterBtn.waitForExistence(timeout: 8), "Chart page should show top-right 所有类别 filter menu")
+        sleep(2)
+        saveShot("audit_b41_02_chart_hot")
+        let chartBack = app.navigationBars.buttons.element(boundBy: 0)
+        if chartBack.exists && chartBack.isHittable { chartBack.tap(); sleep(1) }
+
+        // 2b. Tap "商业财经" -> verify Apple Podcasts Green Category Landing Page (Hero Banner + 热门节目排行 + 更多商业财经内容 + 精选)
+        let businessCard = app.buttons["商业财经"]
+        XCTAssertTrue(businessCard.waitForExistence(timeout: 5), "Business category card should exist")
+        businessCard.tap()
+        let businessHero = app.staticTexts["商业财经"]
+        XCTAssertTrue(businessHero.waitForExistence(timeout: 8), "Tapping 商业财经 should open Category Hub hero")
+        let topShowsHeader = app.buttons.matching(NSPredicate(format: "label CONTAINS '热门节目排行'")).firstMatch
+        XCTAssertTrue(topShowsHeader.waitForExistence(timeout: 10), "Category Hub should display 热门节目排行")
+        let moreBusinessHeader = app.staticTexts["更多商业财经内容"]
+        XCTAssertTrue(moreBusinessHeader.waitForExistence(timeout: 8), "Category Hub should display 更多商业财经内容")
+        sleep(2)
+        saveShot("audit_b41_03_hub_business")
+
+        // Tap "热门节目排行" -> verify drill-down to 2-column ranked chart
+        topShowsHeader.tap()
+        let subChartNav = app.navigationBars["商业财经 · 热门排行"]
+        XCTAssertTrue(subChartNav.waitForExistence(timeout: 8), "Tapping 热门节目排行 should push 2-column ranked chart")
+        sleep(2)
+        saveShot("audit_b41_04_hub_subchart")
+        let subChartBack = app.navigationBars.buttons.element(boundBy: 0)
+        if subChartBack.exists && subChartBack.isHittable { subChartBack.tap(); sleep(1) }
+
+        // Scroll inside 商业财经 hub to verify 精选 & 最新上架 carousels
+        app.swipeUp()
+        sleep(1)
+        saveShot("audit_b41_03b_hub_business_scroll")
+        let businessBack = app.navigationBars.buttons.element(boundBy: 0)
+        if businessBack.exists && businessBack.isHittable { businessBack.tap(); sleep(1) }
+
+        // 2c. Tap "悬疑推理" -> verify vibrant crimson Category Hub + drill down into broadcast-arc subcard "悬疑剧场"
+        let suspenseCard = app.buttons["悬疑推理"]
+        XCTAssertTrue(suspenseCard.waitForExistence(timeout: 5), "Suspense category card should exist")
+        suspenseCard.tap()
+        let moreSuspenseHeader = app.staticTexts["更多悬疑推理内容"]
+        XCTAssertTrue(moreSuspenseHeader.waitForExistence(timeout: 10), "Suspense Category Hub should display 更多悬疑推理内容")
+        sleep(2)
+        saveShot("audit_b41_05_hub_suspense")
+
+        let suspenseDramaCard = app.buttons["悬疑剧场"].firstMatch
+        if suspenseDramaCard.waitForExistence(timeout: 6) && suspenseDramaCard.isHittable {
+            suspenseDramaCard.tap()
+            let subGridNav = app.navigationBars["悬疑剧场"]
+            XCTAssertTrue(subGridNav.waitForExistence(timeout: 8), "Tapping broadcast-arc subcard should push 2-column subcategory grid")
+            sleep(2)
+            saveShot("audit_b41_06_subcard_grid")
+            let subGridBack = app.navigationBars.buttons.element(boundBy: 0)
+            if subGridBack.exists && subGridBack.isHittable { subGridBack.tap(); sleep(1) }
+        }
+
+        let suspenseBack = app.navigationBars.buttons.element(boundBy: 0)
+        if suspenseBack.exists && suspenseBack.isHittable { suspenseBack.tap(); sleep(1) }
+
+        // 2c. Perform real keyword search ("郭德纲")
         let searchField = app.textFields["节目、专辑和单集"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 8), "Search field should exist")
         searchField.tap()

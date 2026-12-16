@@ -310,7 +310,7 @@ public final class XmlyClient: QuotaSource {
                 "pageId": String(page),
                 "pageSize": String(pageSize),
                 "isAsc": ascending ? "true" : "false",
-                "device": "android",
+                "device": "iPhone",
                 "isQueryInvitationBrand": "true",
             ]
         )
@@ -409,7 +409,7 @@ public final class XmlyClient: QuotaSource {
                 "pageId": "1",
                 "pageSize": "1",
                 "isAsc": "true",
-                "device": "android",
+                "device": "iPhone",
             ]
         ),
         let data = payload["data"] as? [String: Any] else {
@@ -421,27 +421,60 @@ public final class XmlyClient: QuotaSource {
     }
 
     private func albumDetail(_ albumId: String) async -> [String: Any] {
-        guard let payload = try? await http.get(
+        // 并发请求移动端详情（保留纯文本简介与主播资料）和网页简洁详情（提供官方真实专辑海报封面，
+        // 避免 /mobile-album/album/detail 省略封面字段时被第 1 集单集配图顶替）
+        async let mobileReq: [String: Any]? = try? await http.get(
             origin: mobile,
             path: "/mobile-album/album/detail",
-            query: ["albumId": albumId, "device": "android"]
-        ),
-        let data = payload["data"] as? [String: Any],
-        let info = data["album"] as? [String: Any] else {
-            return [:]
+            query: ["albumId": albumId, "device": "iPhone"]
+        )
+        async let webSimpleReq: [String: Any]? = try? await http.get(
+            origin: XmlyHttp.searchOrigin,
+            path: "/revision/album/v1/simple",
+            query: ["albumId": albumId]
+        )
+
+        let mobilePayload = await mobileReq
+        let webPayload = await webSimpleReq
+
+        var plain: [String: Any] = [:]
+        if let data = mobilePayload?["data"] as? [String: Any] {
+            if let info = data["album"] as? [String: Any] {
+                plain = info
+            }
+            if let user = data["user"] as? [String: Any] {
+                if let nick = user["nickname"] as? String, !nick.isEmpty { plain["nickname"] = nick }
+                if let avatar = user["avatar"] as? String, !avatar.isEmpty { plain["avatar"] = avatar }
+                if let uid = user["uid"] { plain["uid"] = uid }
+            }
+            if let detail = data["detail"] as? [String: Any],
+               let intro = detail["intro"] as? String, !intro.isEmpty {
+                plain["intro"] = intro
+            }
+            if let title = plain["title"] as? String, !title.isEmpty {
+                plain["albumTitle"] = title
+            }
         }
-        var plain = info
-        if let user = data["user"] as? [String: Any] {
-            if let nick = user["nickname"] as? String { plain["nickname"] = nick }
-            if let avatar = user["avatar"] as? String { plain["avatar"] = avatar }
-            if let uid = user["uid"] { plain["uid"] = uid }
-        }
-        if let detail = data["detail"] as? [String: Any],
-           let intro = detail["intro"] as? String, !intro.isEmpty {
-            plain["intro"] = intro
-        }
-        if let title = plain["title"] as? String, !title.isEmpty {
-            plain["albumTitle"] = title
+
+        if let webData = webPayload?["data"] as? [String: Any],
+           let mainInfo = webData["albumPageMainInfo"] as? [String: Any] {
+            if let rawCover = mainInfo["cover"] as? String,
+               !rawCover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               XmlyIdentifiers.coverUrl(plain) == nil {
+                plain["coverLarge"] = rawCover
+                plain["cover"] = rawCover
+            }
+            if stringVal(plain["albumTitle"]).isEmpty,
+               let title = mainInfo["albumTitle"] as? String, !title.isEmpty {
+                plain["albumTitle"] = title
+            }
+            if plain["uid"] == nil, let anchorUid = mainInfo["anchorUid"] {
+                plain["uid"] = anchorUid
+            }
+            if stringVal(plain["intro"]).isEmpty,
+               let shortIntro = mainInfo["shortIntro"] as? String, !shortIntro.isEmpty {
+                plain["intro"] = shortIntro
+            }
         }
         return plain
     }

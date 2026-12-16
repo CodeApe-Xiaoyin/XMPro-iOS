@@ -43,9 +43,13 @@ private final class AlbumDetailLoader: ObservableObject {
 
             let page1 = try await page1Req
             guard seq == loadSeq else { return }
-            let bestCover = page1.album.coverUrl
+            let firstTrackCover = page1.tracks.first(where: { $0.coverUrl != nil })?.coverUrl
+            let pageCoverLooksLikeTrackFallback = page1.album.coverUrl != nil
+                && firstTrackCover != nil
+                && page1.album.coverUrl == firstTrackCover
+            let bestCover = (pageCoverLooksLikeTrackFallback ? (seed?.coverUrl ?? page1.album.coverUrl) : page1.album.coverUrl)
                 ?? seed?.coverUrl
-                ?? page1.tracks.first(where: { $0.coverUrl != nil })?.coverUrl
+                ?? firstTrackCover
             let bestTitle = page1.album.title.isEmpty ? (seed?.title ?? "") : page1.album.title
             let bestArtist = page1.album.artist.isEmpty ? (seed?.artist ?? "") : page1.album.artist
             let bestArtistUid = page1.album.artistUid

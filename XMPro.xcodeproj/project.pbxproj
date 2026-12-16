@@ -15,6 +15,7 @@
 		53CC03342EDC340DEE856435 /* XmproTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4569F0FFA21534F4E6B02CB /* XmproTheme.swift */; };
 		D0A655ED6DA6B38300FDE738 /* MainViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78177EFCF27F0EE5E1A7401F /* MainViewModel.swift */; };
 		4533068EA64C08CB0309855A /* AlbumView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0990BEF995EACC0E1CB076C8 /* AlbumView.swift */; };
+		919AA73A30539262241AF094 /* CollectionBrowseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5876B8DCC17A075041143C8C /* CollectionBrowseView.swift */; };
 		5930D7DAA4DAD9B3D79AE35F /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF6A7F14491045A5E2D71796 /* Components.swift */; };
 		5CE5B415C2500F941FEAC2D5 /* CoreAnimationWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBCDE2EEA00E00CCF2FDE0A7 /* CoreAnimationWidgets.swift */; };
 		C2E09223433A17DAB6010CD4 /* GlassTabBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E7386801100A1E9CBF61CBD /* GlassTabBar.swift */; };
@@ -61,6 +62,7 @@
 		E4569F0FFA21534F4E6B02CB /* XmproTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "XmproTheme.swift"; path = "Sources/App/Theme/XmproTheme.swift"; sourceTree = "<group>"; };
 		78177EFCF27F0EE5E1A7401F /* MainViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MainViewModel.swift"; path = "Sources/App/ViewModel/MainViewModel.swift"; sourceTree = "<group>"; };
 		0990BEF995EACC0E1CB076C8 /* AlbumView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AlbumView.swift"; path = "Sources/App/Views/AlbumView.swift"; sourceTree = "<group>"; };
+		5876B8DCC17A075041143C8C /* CollectionBrowseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CollectionBrowseView.swift"; path = "Sources/App/Views/CollectionBrowseView.swift"; sourceTree = "<group>"; };
 		FF6A7F14491045A5E2D71796 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Components.swift"; path = "Sources/App/Views/Components.swift"; sourceTree = "<group>"; };
 		CBCDE2EEA00E00CCF2FDE0A7 /* CoreAnimationWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CoreAnimationWidgets.swift"; path = "Sources/App/Views/CoreAnimationWidgets.swift"; sourceTree = "<group>"; };
 		3E7386801100A1E9CBF61CBD /* GlassTabBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "GlassTabBar.swift"; path = "Sources/App/Views/GlassTabBar.swift"; sourceTree = "<group>"; };
@@ -150,6 +152,7 @@
 				E4569F0FFA21534F4E6B02CB /* XmproTheme.swift */,
 				78177EFCF27F0EE5E1A7401F /* MainViewModel.swift */,
 				0990BEF995EACC0E1CB076C8 /* AlbumView.swift */,
+				5876B8DCC17A075041143C8C /* CollectionBrowseView.swift */,
 				FF6A7F14491045A5E2D71796 /* Components.swift */,
 				CBCDE2EEA00E00CCF2FDE0A7 /* CoreAnimationWidgets.swift */,
 				3E7386801100A1E9CBF61CBD /* GlassTabBar.swift */,
@@ -309,6 +312,7 @@
 				53CC03342EDC340DEE856435 /* XmproTheme.swift in Sources */,
 				D0A655ED6DA6B38300FDE738 /* MainViewModel.swift in Sources */,
 				4533068EA64C08CB0309855A /* AlbumView.swift in Sources */,
+				919AA73A30539262241AF094 /* CollectionBrowseView.swift in Sources */,
 				5930D7DAA4DAD9B3D79AE35F /* Components.swift in Sources */,
 				5CE5B415C2500F941FEAC2D5 /* CoreAnimationWidgets.swift in Sources */,
 				C2E09223433A17DAB6010CD4 /* GlassTabBar.swift in Sources */,
@@ -407,7 +411,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 40;
+				CURRENT_PROJECT_VERSION = 41;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
@@ -431,7 +435,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 40;
+				CURRENT_PROJECT_VERSION = 41;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
