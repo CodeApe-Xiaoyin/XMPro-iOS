@@ -49,9 +49,25 @@ public struct SettingsRootView: View {
                     NavigationLink {
                         PlaybackSettingsView(vm: vm)
                     } label: {
-                        let detail = vm.sourceStrategy == .auto ? Formatters.quality(vm.qualitySetting) : vm.sourceStrategy.label
+                        let detail = vm.forcePlaybackEnabled
+                            ? "防打断 · \(Formatters.quality(vm.qualitySetting))"
+                            : (vm.sourceStrategy == .auto ? Formatters.quality(vm.qualitySetting) : vm.sourceStrategy.label)
                         menuRow(icon: "slider.horizontal.3", title: "播放与源设置", detail: detail)
                     }
+                    Divider().padding(.leading, 48)
+                    Button {
+                        vm.accountSheetOpen = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            vm.addUrlSheetOpen = true
+                        }
+                    } label: {
+                        menuRow(
+                            icon: "link.badge.plus",
+                            title: "通过 URL / RSS 添加专辑",
+                            detail: vm.customAlbums.isEmpty ? "导入播客源" : "\(vm.customAlbums.count) 个自定义源"
+                        )
+                    }
+                    .buttonStyle(.plain)
                     Divider().padding(.leading, 48)
                     NavigationLink {
                         DownloadsView(vm: vm)
@@ -81,14 +97,22 @@ public struct SettingsRootView: View {
                     }
                 }
 
-                PlayerClearanceSpacer(hasMiniPlayer: vm.playingTitle != nil)
+                Color.clear.frame(height: 24)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
         }
-        .background(palette.background.ignoresSafeArea())
+        .background((palette.isDark ? palette.background : Color(argb: 0xFFF2F2F7)).ignoresSafeArea())
         .navigationTitle("我的")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("完成") {
+                    vm.accountSheetOpen = false
+                }
+                .fontWeight(.semibold)
+            }
+        }
         .sheet(isPresented: $showAccountPicker) {
             AccountPickerSheet(
                 vm: vm,
@@ -644,6 +668,30 @@ public struct PlaybackSettingsView: View {
                 Text("播放源与容灾均衡")
             }
 
+            Section {
+                Toggle("提前预加载下一集", isOn: Binding(
+                    get: { vm.preloadNextEnabled },
+                    set: { vm.setPreloadNextEnabled($0) }
+                ))
+                Text("播放时自动提前解析并轻量化缓冲下一集（单槽位约 100KB），实现切集秒播；喜马拉雅 VIP 剧集仅在接近播完时预加载，兼顾省流、低内存与账号安全。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("切集加速")
+            }
+
+            Section {
+                Toggle("强制持续播放（防其他 App 打断）", isOn: Binding(
+                    get: { vm.forcePlaybackEnabled },
+                    set: { vm.setForcePlaybackEnabled($0) }
+                ))
+                Text("开启后音频会话采用混音防打断模式，切换至微信、短视频、游戏或其他音频 App 时不会自动暂停；受 iOS 系统限制，开启期间锁屏/灵动岛媒体控制卡片可能暂时隐藏，关闭后立即恢复。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("强制播放与音频独占")
+            }
+
             Section("音质偏好") {
                 Picker("默认播放音质", selection: Binding(
                     get: { vm.qualitySetting },
@@ -1040,6 +1088,8 @@ private struct SocialListSheet: View {
                     }
                     ForEach(vm.socialUsers) { user in
                         Button {
+                            vm.socialSheetKind = nil
+                            vm.accountSheetOpen = false
                             vm.openUser(uid: user.uid)
                         } label: {
                             HStack(spacing: 12) {
@@ -1061,6 +1111,7 @@ private struct SocialListSheet: View {
                     ForEach(vm.subscriptions) { item in
                         Button {
                             vm.socialSheetKind = nil
+                            vm.accountSheetOpen = false
                             vm.openAlbum(albumId: item.album.id, seed: item.album)
                         } label: {
                             HStack(spacing: 12) {
@@ -1077,6 +1128,7 @@ private struct SocialListSheet: View {
                     ForEach(vm.favorites) { track in
                         Button {
                             vm.socialSheetKind = nil
+                            vm.accountSheetOpen = false
                             vm.playInAlbum(track)
                         } label: {
                             HStack(spacing: 12) {
@@ -1208,15 +1260,16 @@ public struct UserPageView: View {
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(palette.textSecondary.opacity(0.6))
                                     }
-                                    .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
+                                    .padding(.vertical, 10)
+                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(PressableButtonStyle())
+                                .buttonStyle(.plain)
                                 .onAppear {
                                     if idx >= albums.count - 4 && hasMoreAlbums && !loadingMore {
                                         Task { await loadMoreAlbums() }
                                     }
                                 }
+                                Divider().padding(.leading, 78).opacity(0.55)
                             }
                         }
 

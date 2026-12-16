@@ -50,7 +50,7 @@ public struct RootShellView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack(alignment: .top) {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 modernTabShell
@@ -61,12 +61,13 @@ public struct RootShellView: View {
             legacyGlassTabShell
             #endif
 
-            // Toast overlay (when full-screen player is closed; PlayerFullSheet renders its own overlay)
+            // Top Toast overlay (clear of iOS 26 Liquid Glass TabBar & MiniPlayer)
             if !vm.playerOpen, let toast = vm.toastMessage {
                 ToastBanner(message: toast)
-                    .padding(.bottom, vm.playingTitle != nil ? 156 : 86)
+                    .padding(.top, 10)
                     .zIndex(90)
                     .allowsHitTesting(false)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .animation(AppAnimation.quick, value: vm.toastMessage)
@@ -76,8 +77,25 @@ public struct RootShellView: View {
         .fullScreenCover(isPresented: $vm.playerOpen) {
             nowPlayingPresentedView
         }
+        .sheet(isPresented: $vm.accountSheetOpen) {
+            NavigationStack {
+                SettingsRootView(vm: vm)
+                    .navigationDestination(for: AppRoute.self) { route in
+                        routeDestination(route)
+                    }
+            }
+            .environment(\.palette, activePalette)
+            .tint(activePalette.primary)
+            .preferredColorScheme(preferredScheme)
+        }
+        .sheet(isPresented: $vm.addUrlSheetOpen) {
+            AddUrlAlbumSheet(vm: vm)
+                .environment(\.palette, activePalette)
+                .tint(activePalette.primary)
+                .preferredColorScheme(preferredScheme)
+        }
         .onChange(of: vm.destination) { newDest in
-            if newDest == .listening && vm.signedIn {
+            if (newDest == .listening || newDest == .library) && vm.signedIn {
                 Task { await vm.refreshHistory() }
             }
         }
@@ -136,9 +154,18 @@ public struct RootShellView: View {
                 }
             }
 
-            Tab(MainDestination.settings.title, systemImage: MainDestination.settings.activeIcon, value: MainDestination.settings) {
-                NavigationStack(path: $vm.settingsPath) {
-                    SettingsRootView(vm: vm)
+            Tab(MainDestination.library.title, systemImage: MainDestination.library.activeIcon, value: MainDestination.library) {
+                NavigationStack(path: $vm.libraryPath) {
+                    LibraryView(vm: vm)
+                        .navigationDestination(for: AppRoute.self) { route in
+                            routeDestination(route)
+                        }
+                }
+            }
+
+            Tab(MainDestination.search.title, systemImage: MainDestination.search.activeIcon, value: MainDestination.search, role: .search) {
+                NavigationStack(path: $vm.searchPath) {
+                    SearchTabView(vm: vm)
                         .navigationDestination(for: AppRoute.self) { route in
                             routeDestination(route)
                         }
@@ -181,15 +208,25 @@ public struct RootShellView: View {
                 .allowsHitTesting(vm.destination == .listening)
                 .zIndex(vm.destination == .listening ? 1 : 0)
 
-                NavigationStack(path: $vm.settingsPath) {
-                    SettingsRootView(vm: vm)
+                NavigationStack(path: $vm.libraryPath) {
+                    LibraryView(vm: vm)
                         .navigationDestination(for: AppRoute.self) { route in
                             routeDestination(route)
                         }
                 }
-                .opacity(vm.destination == .settings ? 1 : 0)
-                .allowsHitTesting(vm.destination == .settings)
-                .zIndex(vm.destination == .settings ? 1 : 0)
+                .opacity(vm.destination == .library ? 1 : 0)
+                .allowsHitTesting(vm.destination == .library)
+                .zIndex(vm.destination == .library ? 1 : 0)
+
+                NavigationStack(path: $vm.searchPath) {
+                    SearchTabView(vm: vm)
+                        .navigationDestination(for: AppRoute.self) { route in
+                            routeDestination(route)
+                        }
+                }
+                .opacity(vm.destination == .search ? 1 : 0)
+                .allowsHitTesting(vm.destination == .search)
+                .zIndex(vm.destination == .search ? 1 : 0)
             }
             .animation(AppAnimation.quick, value: vm.destination)
 
@@ -225,6 +262,8 @@ public struct RootShellView: View {
         switch route {
         case .album(let id, let seed):
             AlbumView(vm: vm, albumId: id, seedAlbum: seed)
+        case .customAlbum(let id):
+            CustomAlbumView(vm: vm, albumId: id)
         case .user(let uid):
             UserPageView(vm: vm, uid: uid)
         }

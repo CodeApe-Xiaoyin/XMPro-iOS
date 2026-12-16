@@ -270,7 +270,7 @@ public struct AlbumView: View {
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color.red.opacity(0.08)))
                 }
 
-                // Kumone-style open borderless Hero
+                // Apple Podcasts Show Hero
                 if let album = loader.album {
                     openHero(album)
                     actionButtons(album)
@@ -328,7 +328,7 @@ public struct AlbumView: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 36)
-                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.cardHigh))
                 }
 
                 if loader.loading && loader.tracks.isEmpty {
@@ -515,14 +515,19 @@ public struct AlbumView: View {
     }
 
     private func openHero(_ album: Album) -> some View {
-        HStack(alignment: .top, spacing: 16) {
-            CoverImage(urlString: album.coverUrl, size: 120, cornerRadius: 12)
-                .shadow(color: .black.opacity(0.20), radius: 12, y: 6)
+        VStack(spacing: 14) {
+            CoverImage(urlString: album.coverUrl, size: 192, cornerRadius: 16)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(palette.isDark ? 0.36 : 0.14), radius: 16, y: 8)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(spacing: 6) {
                 Text(album.title)
-                    .font(.headline.weight(.bold))
+                    .font(.title3.weight(.bold))
                     .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.center)
                     .lineLimit(3)
 
                 if !album.artist.isEmpty {
@@ -553,26 +558,28 @@ public struct AlbumView: View {
 
                 if !album.intro.isEmpty {
                     Text(album.intro)
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(palette.textSecondary)
-                        .lineLimit(2)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
                         .onTapGesture { showFullIntro = true }
                 }
             }
-            Spacer(minLength: 0)
         }
-        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
     }
 
     private var heroSkeleton: some View {
-        HStack(alignment: .top, spacing: 16) {
-            SkeletonBox(cornerRadius: 12).frame(width: 120, height: 120)
-            VStack(alignment: .leading, spacing: 8) {
-                SkeletonBox(cornerRadius: 4).frame(height: 18)
-                SkeletonBox(cornerRadius: 4).frame(width: 110, height: 14)
-                SkeletonBox(cornerRadius: 4).frame(width: 160, height: 12)
-            }
+        VStack(spacing: 12) {
+            SkeletonBox(cornerRadius: 16).frame(width: 192, height: 192)
+            SkeletonBox(cornerRadius: 4).frame(width: 200, height: 18)
+            SkeletonBox(cornerRadius: 4).frame(width: 110, height: 14)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
     }
 
     private func actionButtons(_ album: Album) -> some View {
@@ -595,9 +602,8 @@ public struct AlbumView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(Capsule(style: .continuous).fill(palette.accentGradient))
-                    .shadow(color: palette.primary.opacity(0.30), radius: 10, y: 5)
+                    .frame(height: 46)
+                    .background(Capsule(style: .continuous).fill(palette.primary))
             }
             .buttonStyle(PressableButtonStyle(scale: 0.97))
 
@@ -606,22 +612,24 @@ public struct AlbumView: View {
             } label: {
                 Image(systemName: "arrow.down.to.line")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
+                    .foregroundStyle(palette.primary)
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(palette.primaryContainer))
             }
             .buttonStyle(PressableButtonStyle(scale: 0.92))
+            .accessibilityLabel("批量下载当前区间")
 
             Button {
                 vm.setSubscribed(albumId: album.id, subscribed: !isSubscribed)
             } label: {
                 Image(systemName: isSubscribed ? "checkmark" : "plus")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(isSubscribed ? palette.primary : palette.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(isSubscribed ? palette.primary.opacity(0.14) : Color.primary.opacity(0.06)))
+                    .foregroundStyle(isSubscribed ? .white : palette.primary)
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(isSubscribed ? palette.primary : palette.primaryContainer))
             }
             .buttonStyle(PressableButtonStyle(scale: 0.92))
+            .accessibilityLabel(isSubscribed ? "取消订阅" : "订阅专辑")
         }
     }
 }

@@ -61,5 +61,37 @@ final class LiveApiSmokeTests: XCTestCase {
                 XCTAssertTrue(["login_required", "permission_denied", "preview_only"].contains(err.code), "Unexpected resolve error: \(err)")
             }
         }
+        // 9. Real-world URL / RSS import verification (Ximalaya album URL + live public RSS feed)
+        let rssClient = RssPodcastClient()
+        let xmlyImported = try await rssClient.importFromInput(
+            "https://www.ximalaya.com/album/\(albumId)",
+            xmlyClient: client
+        )
+        print("[LIVE] URL imported Ximalaya album '\(xmlyImported.title)' episodes=\(xmlyImported.episodes.count)")
+        XCTAssertEqual(xmlyImported.kind, .ximalaya)
+        XCTAssertEqual(xmlyImported.ximalayaAlbumId, albumId)
+        XCTAssertFalse(xmlyImported.episodes.isEmpty)
+
+        // Try well-known public podcast RSS feeds (gracefully handles regional network filters)
+        let publicFeeds = [
+            "https://feeds.fireside.fm/teahour/rss",
+            "https://justpodmedia.com/rss/left-right.xml",
+            "https://feeds.simplecast.com/54nAGcIl",
+        ]
+        var importedRss: CustomPodcastAlbum?
+        for feedUrl in publicFeeds {
+            if let album = try? await rssClient.importFromInput(feedUrl, xmlyClient: client) {
+                importedRss = album
+                print("[LIVE] RSS imported '\(album.title)' author='\(album.author)' episodes=\(album.episodes.count) firstStream=\(album.episodes.first?.streamUrl?.prefix(60) ?? "nil")")
+                break
+            }
+        }
+        if let rssAlbum = importedRss {
+            XCTAssertEqual(rssAlbum.kind, .rss)
+            XCTAssertFalse(rssAlbum.episodes.isEmpty)
+            XCTAssertNotNil(rssAlbum.episodes.first?.streamUrl)
+        } else {
+            print("[LIVE] Public external RSS feeds unreachable from current network; offline parser unit tests cover RSS 2.0/Atom.")
+        }
     }
 }

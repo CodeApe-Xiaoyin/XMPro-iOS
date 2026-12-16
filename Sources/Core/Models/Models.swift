@@ -17,6 +17,11 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
     public let isAuthorized: Bool?
     public let coverUrl: String?
     public let intro: String
+    public let streamUrl: String?
+
+    public var isCustomStream: Bool {
+        id.hasPrefix("rss:") || (streamUrl?.isEmpty == false)
+    }
 
     public var number: String {
         if let idx = id.firstIndex(of: ":") {
@@ -41,7 +46,8 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         isPaid: Bool? = nil,
         isAuthorized: Bool? = nil,
         coverUrl: String? = nil,
-        intro: String = ""
+        intro: String = "",
+        streamUrl: String? = nil
     ) throws {
         let cleanId = try XmlyIdentifiers.identifier(rawId)
         self.id = "xmly:\(cleanId)"
@@ -60,6 +66,101 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         self.isAuthorized = isAuthorized
         self.coverUrl = coverUrl
         self.intro = intro
+        self.streamUrl = streamUrl.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// 专用于 RSS 订阅源 / 自定义直链音频的 Track 构造器（不要求喜马拉雅纯数字 ID）。
+    public init(
+        rssId: String,
+        title: String,
+        artist: String = "",
+        album: String = "",
+        albumKey: String,
+        streamUrl: String,
+        duration: Double = 0,
+        orderNo: Int? = nil,
+        episode: Int? = nil,
+        officialPosition: Int? = nil,
+        audioExt: String? = nil,
+        coverUrl: String? = nil,
+        intro: String = ""
+    ) throws {
+        let cleanUrl = try XmlyIdentifiers.mediaUri(streamUrl)
+        let trimmedId = rssId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else {
+            throw XmlyError("invalid_id", "自定义单集标识无效", definitive: true)
+        }
+        let trimmedAlbum = albumKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = trimmedId.hasPrefix("rss:") ? trimmedId : "rss:\(trimmedId)"
+        self.title = title
+        self.artist = artist
+        self.artistUid = nil
+        self.album = album
+        self.albumKey = trimmedAlbum.isEmpty ? "" : (trimmedAlbum.hasPrefix("rss:") ? trimmedAlbum : "rss:\(trimmedAlbum)")
+        self.duration = duration.isFinite ? max(0, duration) : 0
+        self.orderNo = orderNo
+        self.episode = episode
+        self.officialPosition = officialPosition
+        self.direction = 0
+        self.audioExt = audioExt
+        self.isPaid = false
+        self.isAuthorized = true
+        self.coverUrl = coverUrl
+        self.intro = intro
+        self.streamUrl = cleanUrl
+    }
+
+    public static func fromStateDictionary(_ value: [String: Any]) -> Track? {
+        let rawIdFull = (value["id"] as? String) ?? ""
+        let rawNumber = (value["number"] as? String) ?? ""
+        let title = (value["title"] as? String) ?? ""
+        let artist = (value["artist"] as? String) ?? ""
+        let album = (value["album"] as? String) ?? ""
+        let albumId = (value["album_id"] as? String) ?? ""
+        let duration = (value["duration"] as? NSNumber)?.doubleValue ?? 0
+        let orderNo = (value["order_no"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil }
+        let episode = (value["episode"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil }
+        let officialPosition = (value["official_position"] as? NSNumber).flatMap { $0.intValue > 0 ? $0.intValue : nil }
+        let coverUrl = (value["cover_url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let intro = (value["intro"] as? String) ?? ""
+        let streamUrl = (value["stream_url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+
+        if rawIdFull.hasPrefix("rss:") || streamUrl != nil {
+            guard let streamUrl else { return nil }
+            let idToken = !rawIdFull.isEmpty ? rawIdFull : "rss:\(rawNumber)"
+            return try? Track(
+                rssId: idToken,
+                title: title,
+                artist: artist,
+                album: album,
+                albumKey: albumId,
+                streamUrl: streamUrl,
+                duration: duration,
+                orderNo: orderNo,
+                episode: episode,
+                officialPosition: officialPosition,
+                audioExt: (value["audio_ext"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                coverUrl: coverUrl,
+                intro: intro
+            )
+        }
+        let idCandidate = !rawNumber.isEmpty ? rawNumber : (rawIdFull.split(separator: ":").last.map(String.init) ?? rawIdFull)
+        guard !idCandidate.isEmpty else { return nil }
+        return try? Track(
+            rawId: idCandidate,
+            title: title,
+            artist: artist,
+            album: album,
+            albumId: albumId,
+            duration: duration,
+            orderNo: orderNo,
+            episode: episode,
+            officialPosition: officialPosition,
+            isPaid: value["is_paid"] as? Bool,
+            isAuthorized: value["is_authorized"] as? Bool,
+            coverUrl: coverUrl,
+            intro: intro
+        )
     }
 
     public func toStateDictionary() -> [String: Any] {
@@ -75,9 +176,12 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         ]
         if let orderNo { dict["order_no"] = orderNo }
         if let episode { dict["episode"] = episode }
+        if let officialPosition { dict["official_position"] = officialPosition }
         if let isPaid { dict["is_paid"] = isPaid }
         if let isAuthorized { dict["is_authorized"] = isAuthorized }
         if let coverUrl { dict["cover_url"] = coverUrl }
+        if let streamUrl { dict["stream_url"] = streamUrl }
+        if let audioExt { dict["audio_ext"] = audioExt }
         return dict
     }
 }
@@ -179,6 +283,7 @@ public struct Quota: Codable, Equatable {
 public enum AudioSourceProvider: String, Codable, Equatable, CaseIterable, Identifiable {
     case ximalaya
     case tingyou
+    case rss
     case local
 
     public var id: String { rawValue }
@@ -187,6 +292,7 @@ public enum AudioSourceProvider: String, Codable, Equatable, CaseIterable, Ident
         switch self {
         case .ximalaya: return "喜马拉雅"
         case .tingyou: return "听友听书"
+        case .rss: return "RSS / URL"
         case .local: return "本地离线"
         }
     }
@@ -195,8 +301,99 @@ public enum AudioSourceProvider: String, Codable, Equatable, CaseIterable, Ident
         switch self {
         case .ximalaya: return "喜马源"
         case .tingyou: return "听友源"
+        case .rss: return "RSS"
         case .local: return "本地"
         }
+    }
+}
+
+public enum CustomAlbumKind: String, Codable, Equatable {
+    case rss
+    case direct
+    case ximalaya
+}
+
+/// 用户通过 URL / RSS / 喜马拉雅链接添加到「资料库」的自定义专辑节目。
+public struct CustomPodcastAlbum: Identifiable, Equatable, Hashable {
+    public let id: String
+    public let kind: CustomAlbumKind
+    public let sourceUrl: String
+    public let title: String
+    public let author: String
+    public let intro: String
+    public let coverUrl: String?
+    public let ximalayaAlbumId: String?
+    public let addedAtMs: Int64
+    public let updatedAtMs: Int64
+    public let episodes: [Track]
+
+    public var episodeCount: Int {
+        episodes.count
+    }
+
+    public init(
+        id: String,
+        kind: CustomAlbumKind,
+        sourceUrl: String,
+        title: String,
+        author: String = "",
+        intro: String = "",
+        coverUrl: String? = nil,
+        ximalayaAlbumId: String? = nil,
+        addedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        episodes: [Track] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.sourceUrl = sourceUrl
+        self.title = title
+        self.author = author
+        self.intro = intro
+        self.coverUrl = coverUrl
+        self.ximalayaAlbumId = ximalayaAlbumId
+        self.addedAtMs = addedAtMs
+        self.updatedAtMs = updatedAtMs
+        self.episodes = episodes
+    }
+
+    public func toDictionary() -> [String: Any] {
+        var d: [String: Any] = [
+            "id": id,
+            "kind": kind.rawValue,
+            "source_url": sourceUrl,
+            "title": title,
+            "author": author,
+            "intro": intro,
+            "added_at": addedAtMs,
+            "updated_at": updatedAtMs,
+            "episodes": episodes.map { $0.toStateDictionary() },
+        ]
+        if let coverUrl { d["cover_url"] = coverUrl }
+        if let ximalayaAlbumId { d["xmly_album_id"] = ximalayaAlbumId }
+        return d
+    }
+
+    public static func fromDictionary(_ value: [String: Any]) -> CustomPodcastAlbum? {
+        guard let id = value["id"] as? String, !id.isEmpty,
+              let sourceUrl = value["source_url"] as? String, !sourceUrl.isEmpty,
+              let title = value["title"] as? String, !title.isEmpty else { return nil }
+        let kind = CustomAlbumKind(rawValue: (value["kind"] as? String) ?? "rss") ?? .rss
+        let rawEps = (value["episodes"] as? [[String: Any]]) ?? []
+        let episodes = rawEps.compactMap { Track.fromStateDictionary($0) }
+        return CustomPodcastAlbum(
+            id: id,
+            kind: kind,
+            sourceUrl: sourceUrl,
+            title: title,
+            author: (value["author"] as? String) ?? "",
+            intro: (value["intro"] as? String) ?? "",
+            coverUrl: (value["cover_url"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            ximalayaAlbumId: (value["xmly_album_id"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            addedAtMs: (value["added_at"] as? NSNumber)?.int64Value ?? 0,
+            updatedAtMs: (value["updated_at"] as? NSNumber)?.int64Value ?? 0,
+            episodes: episodes
+        )
     }
 }
 
@@ -455,26 +652,24 @@ public struct PlayPosition: Identifiable, Equatable {
     }
 
     public func toDictionary() -> [String: Any] {
-        [
+        var d: [String: Any] = [
+            "id": track.id,
             "number": track.number,
             "title": track.title,
+            "artist": track.artist,
             "album": track.album,
             "album_id": track.albumKey,
+            "duration": track.duration,
             "cover_url": track.coverUrl ?? "",
             "position": positionSeconds,
             "at": at,
         ]
+        if let streamUrl = track.streamUrl { d["stream_url"] = streamUrl }
+        return d
     }
 
     public static func fromDictionary(_ value: [String: Any]) -> PlayPosition? {
-        guard let number = value["number"] as? String, !number.isEmpty,
-              let track = try? Track(
-                rawId: number,
-                title: (value["title"] as? String) ?? "",
-                album: (value["album"] as? String) ?? "",
-                albumId: (value["album_id"] as? String) ?? "",
-                coverUrl: (value["cover_url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-              ) else { return nil }
+        guard let track = Track.fromStateDictionary(value) else { return nil }
         return PlayPosition(
             track: track,
             positionSeconds: (value["position"] as? NSNumber)?.doubleValue ?? 0,

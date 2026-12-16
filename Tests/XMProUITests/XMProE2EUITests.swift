@@ -17,65 +17,102 @@ final class XMProE2EUITests: XCTestCase {
         try? shot.pngRepresentation.write(to: url)
     }
 
+    private func tapTab(_ title: String, in app: XCUIApplication) {
+        let tabBarBtn = app.tabBars.buttons[title]
+        if tabBarBtn.waitForExistence(timeout: 5) {
+            tabBarBtn.tap()
+            return
+        }
+        let fallback = app.buttons[title].firstMatch
+        XCTAssertTrue(fallback.waitForExistence(timeout: 6), "Tab \(title) should exist")
+        fallback.tap()
+    }
+
     @MainActor
     func testFullUserJourneyAndLiveAudioPlayback() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // 1. Home screen loads live channels & rankings
+        // 1. Hybrid Editorial Storefront + Apple Podcasts Home loads live shelves
+        let homeTitle = app.staticTexts["主页"]
+        XCTAssertTrue(homeTitle.waitForExistence(timeout: 15), "Home title should appear")
         let recommendChip = app.buttons["推荐"]
         XCTAssertTrue(recommendChip.waitForExistence(timeout: 15), "Home channels should load")
-        let rankingHeader = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '排行榜'")).firstMatch
-        XCTAssertTrue(rankingHeader.waitForExistence(timeout: 15), "Home ranking section should load")
-        sleep(2)
-        saveShot("audit_b36_01_home")
+        let exploreHeader = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '探索更多内容' OR label CONTAINS '热门榜单'")).firstMatch
+        XCTAssertTrue(exploreHeader.waitForExistence(timeout: 15), "Home editorial storefront should load")
+        sleep(3) // allow concurrent editorial genre shelves to settle
+        saveShot("audit_b40_01_home")
 
-        // 2. Switch to Novel channel & back
-        let novelChip = app.buttons["小说"]
-        if novelChip.waitForExistence(timeout: 5) {
-            novelChip.tap()
-            let novelTitle = app.staticTexts["小说题材"]
-            XCTAssertTrue(novelTitle.waitForExistence(timeout: 10), "Novel channel should load")
-            recommendChip.tap()
-            XCTAssertTrue(rankingHeader.waitForExistence(timeout: 10))
+        // Scroll through Home storefront to visually verify all hybrid sections (Explore / Vinyl New Books / Pastel Charts / Large Artwork / Genre Shelves / Showcase)
+        app.swipeUp()
+        sleep(1)
+        saveShot("audit_b40_01_home_scroll1")
+
+        app.swipeUp()
+        sleep(1)
+        saveShot("audit_b40_01_home_scroll2")
+
+        app.swipeUp()
+        sleep(1)
+        saveShot("audit_b40_01_home_scroll3")
+
+        app.swipeUp()
+        sleep(1)
+        saveShot("audit_b40_01_home_scroll4")
+
+        // Scroll back to top smoothly
+        for _ in 0..<4 {
+            app.swipeDown()
         }
+        sleep(1)
 
-        // 3. Search for a free public album ("郭德纲")
-        let searchField = app.textFields["搜索专辑或声音"]
+        // 2. Switch to Search tab ("搜索") — verify vibrant 2-column category browse cards
+        tapTab("搜索", in: app)
+        let browseHeader = app.staticTexts["浏览分类"]
+        XCTAssertTrue(browseHeader.waitForExistence(timeout: 8), "Search browse categories should appear")
+        sleep(1)
+        saveShot("audit_b40_02_search_browse")
+
+        // Perform live search ("郭德纲")
+        let searchField = app.textFields["节目、专辑和单集"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 8), "Search field should exist")
         searchField.tap()
         searchField.typeText("郭德纲\n")
         sleep(3)
-        saveShot("audit_b36_02_search")
+        saveShot("audit_b40_02b_search_results")
 
-        // Tap first album tile in search grid
+        // Tap first album row in search results
         let albumButton = app.buttons.matching(NSPredicate(format: "label CONTAINS '郭德纲' OR label CONTAINS '相声'")).firstMatch
         XCTAssertTrue(albumButton.waitForExistence(timeout: 12), "Search album results should appear")
         albumButton.tap()
 
-        // 4. Verify Album Detail loads with episodes
+        // 3. Verify Apple Podcasts Show Page (Album Detail) loads with episodes
         let playPrimaryBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '播放第 1 集' OR label CONTAINS '继续播放'")).firstMatch
         XCTAssertTrue(playPrimaryBtn.waitForExistence(timeout: 15), "Album detail primary play button should appear")
         sleep(2)
-        saveShot("audit_b36_03_album")
+        saveShot("audit_b40_03_album")
 
-        // 5. Start real live audio playback
+        // 4. Start real live audio playback
         playPrimaryBtn.tap()
         sleep(5)
 
-        // Open Full Screen Player by tapping the MiniPlayer / Play title area
-        // First navigate back to root so MiniPlayer & TabBar are both cleanly visible
+        // Navigate back to Search root & clear search
         let backBtn = app.navigationBars.buttons.element(boundBy: 0)
         if backBtn.exists && backBtn.isHittable {
             backBtn.tap()
             sleep(1)
         }
-        // Clear search so Home is clean
-        if app.buttons["xmark.circle.fill"].exists {
-            app.buttons["xmark.circle.fill"].tap()
+        if app.buttons["取消"].exists {
+            app.buttons["取消"].tap()
+            sleep(1)
         }
 
-        // Tap the MiniPlayer bar near the bottom above the tab bar
+        // Go back to Home so we can inspect "继续播放" card + MiniPlayer above TabBar
+        tapTab("主页", in: app)
+        sleep(1)
+        saveShot("audit_b40_01b_home_playing")
+
+        // 5. Open Full Screen Player by tapping the MiniPlayer bar
         let window = app.windows.element(boundBy: 0)
         let miniPlayerCoord = window.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.875))
         miniPlayerCoord.tap()
@@ -83,14 +120,13 @@ final class XMProE2EUITests: XCTestCase {
 
         let playlistBtn = app.buttons["播放列表"]
         if !playlistBtn.waitForExistence(timeout: 5) {
-            // Fallback: try slightly higher coordinate (iOS 26/27 bottom accessory placement)
             window.coordinate(withNormalizedOffset: CGVector(dx: 0.40, dy: 0.855)).tap()
             sleep(2)
         }
         XCTAssertTrue(playlistBtn.waitForExistence(timeout: 8), "Full screen player sheet should open")
-        saveShot("audit_b36_04_player")
+        saveShot("audit_b40_04_player")
 
-        // 6. Verify Speed Ruler Sheet (no highlight box on speed tool item)
+        // 6. Verify Speed Ruler Sheet (plain text speed button, NO highlight box)
         let speedBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '倍速'")).firstMatch
         XCTAssertTrue(speedBtn.waitForExistence(timeout: 5), "Speed button should exist")
         speedBtn.tap()
@@ -98,32 +134,32 @@ final class XMProE2EUITests: XCTestCase {
         XCTAssertTrue(speedHeader.waitForExistence(timeout: 5), "Speed ruler sheet should open")
         let preset15 = app.buttons["1.5倍"]
         if preset15.exists { preset15.tap() }
-        saveShot("audit_b36_05_speed")
-        if app.buttons["取消"].exists {
-            app.buttons["取消"].tap()
+        saveShot("audit_b40_05_speed")
+        if app.buttons["完成"].exists {
+            app.buttons["完成"].tap()
         } else {
             app.swipeDown()
         }
         sleep(1)
 
         // 7. Verify Sleep Timer Sheet
-        let sleepBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '定时' OR label CONTAINS '播完' OR label CONTAINS '分钟'")).firstMatch
+        let sleepBtn = app.buttons["定时关闭"]
         if sleepBtn.waitForExistence(timeout: 5) {
             sleepBtn.tap()
-            let sleepOption = app.buttons["播完当前声音"].exists ? app.buttons["播完当前声音"] : app.staticTexts["播完当前声音"]
+            let sleepOption = app.buttons["当前单集结束时"].exists ? app.buttons["当前单集结束时"] : app.staticTexts["当前单集结束时"]
             XCTAssertTrue(sleepOption.waitForExistence(timeout: 6), "Sleep timer sheet should open")
-            saveShot("audit_b36_05b_sleep")
+            saveShot("audit_b40_05b_sleep")
             if app.buttons["关闭"].exists { app.buttons["关闭"].tap() }
             sleep(1)
         }
 
-        // 8. Verify Playback List Sheet (Ximalaya style)
+        // 8. Verify Playback List Sheet
         XCTAssertTrue(playlistBtn.waitForExistence(timeout: 5))
         playlistBtn.tap()
         let loopLabel = app.buttons.matching(NSPredicate(format: "label CONTAINS '顺序播放' OR label CONTAINS '单集循环'")).firstMatch
         XCTAssertTrue(loopLabel.waitForExistence(timeout: 8), "Playback list sheet should open")
         sleep(1)
-        saveShot("audit_b36_06_playlist")
+        saveShot("audit_b40_06_playlist")
         if app.buttons["关闭"].exists {
             app.buttons["关闭"].tap()
         } else {
@@ -131,67 +167,116 @@ final class XMProE2EUITests: XCTestCase {
         }
         sleep(1)
 
-        // 8b. Verify Source Switch & Effect Sheet from top bar pill
-        let topPill = app.buttons.matching(NSPredicate(format: "label CONTAINS '音效'")).firstMatch
-        if topPill.waitForExistence(timeout: 5) {
-            topPill.tap()
-            let routeLabel = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '当前线路'")).firstMatch
-            XCTAssertTrue(routeLabel.waitForExistence(timeout: 6), "Source status card should appear in EffectSheet")
-            saveShot("audit_b37_source_switch")
-            if app.buttons["完成"].exists { app.buttons["完成"].tap() }
-            sleep(1)
-        }
-
-        // Dismiss Full Screen Player
-        let closePlayerBtn = app.buttons.matching(NSPredicate(format: "label == 'chevron.down' OR identifier == 'chevron.down'")).firstMatch
-        if closePlayerBtn.exists && closePlayerBtn.isHittable {
+        // Dismiss Full Screen Player via minimalist top grabber button
+        let closePlayerBtn = app.buttons["收起播放器"]
+        if closePlayerBtn.waitForExistence(timeout: 4) && closePlayerBtn.isHittable {
             closePlayerBtn.tap()
         } else {
-            window.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.09)).tap()
+            app.swipeDown()
         }
         sleep(1)
 
-        // 9. Switch to Listening tab ("听书")
-        let listeningTab = app.tabBars.buttons["听书"].exists ? app.tabBars.buttons["听书"] : app.buttons["听书"]
-        XCTAssertTrue(listeningTab.waitForExistence(timeout: 8), "Listening tab should exist")
-        listeningTab.tap()
+        // 9. Switch to Library tab ("资料库"), inspect layout + Add URL/RSS sheet
+        tapTab("资料库", in: app)
+        let libraryTitle = app.staticTexts["资料库"]
+        XCTAssertTrue(libraryTitle.waitForExistence(timeout: 8), "Library title should appear")
+        let addUrlRow = app.buttons["通过 URL / RSS 添加专辑"]
+        XCTAssertTrue(addUrlRow.waitForExistence(timeout: 6), "Add URL/RSS row should exist in Library")
         sleep(1)
-        saveShot("audit_b36_07_listening")
+        saveShot("audit_b40_07_library")
 
-        // 10. Switch to Settings tab ("我的"), verify Playback & Source Settings, and check About version tag
-        let settingsTab = app.tabBars.buttons["我的"].exists ? app.tabBars.buttons["我的"] : app.buttons["我的"]
-        XCTAssertTrue(settingsTab.waitForExistence(timeout: 8), "Settings tab should exist")
-        settingsTab.tap()
+        // Open Add URL / RSS Sheet and test importing a direct MP3 album
+        addUrlRow.tap()
+        let addSheetTitle = app.staticTexts["通过 URL 添加节目"]
+        XCTAssertTrue(addSheetTitle.waitForExistence(timeout: 6), "Add URL sheet should open")
         sleep(1)
-        saveShot("audit_b36_08_settings")
+        saveShot("audit_b40_07b_add_url")
 
-        let sourceSettingsRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '播放与源设置'")).firstMatch
-        XCTAssertTrue(sourceSettingsRow.waitForExistence(timeout: 8), "Playback & Source Settings row should exist")
-        sourceSettingsRow.tap()
-        let loadBalanceHeader = app.staticTexts["播放源与容灾均衡"]
-        XCTAssertTrue(loadBalanceHeader.waitForExistence(timeout: 8), "Load balancing settings section should appear")
-        saveShot("audit_b37_source_settings")
+        let urlField = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        if urlField.waitForExistence(timeout: 5) {
+            urlField.tap()
+            urlField.typeText("https://example.com/podcast/episode_01.mp3")
+            let addConfirmBtn = app.navigationBars.buttons["添加"]
+            if addConfirmBtn.waitForExistence(timeout: 4) && addConfirmBtn.isEnabled {
+                addConfirmBtn.tap()
+                let customEpHeader = app.staticTexts["单集"]
+                XCTAssertTrue(customEpHeader.waitForExistence(timeout: 10), "Custom URL album page should open after import")
+                sleep(1)
+                saveShot("audit_b40_07c_custom_album")
+
+                // Remove the test custom album cleanly via toolbar menu so user state stays tidy
+                let moreBtn = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'ellipsis' OR label CONTAINS '更多' OR identifier == 'ellipsis.circle'")).firstMatch
+                let trailingNavBtn = app.navigationBars.buttons.element(boundBy: max(0, app.navigationBars.buttons.count - 1))
+                let menuBtn = moreBtn.exists ? moreBtn : trailingNavBtn
+                if menuBtn.exists && menuBtn.isHittable {
+                    menuBtn.tap()
+                    let removeMenu = app.buttons["从资料库移除"]
+                    if removeMenu.waitForExistence(timeout: 4) {
+                        removeMenu.tap()
+                        let confirmRemove = app.alerts.buttons["移除"]
+                        if confirmRemove.waitForExistence(timeout: 4) {
+                            confirmRemove.tap()
+                            sleep(1)
+                        }
+                    }
+                }
+                let customBack = app.navigationBars.buttons.element(boundBy: 0)
+                if customBack.exists && customBack.isHittable {
+                    customBack.tap()
+                    sleep(1)
+                }
+            }
+        } else if app.buttons["取消"].exists {
+            app.buttons["取消"].tap()
+        }
+
+        // 10. Switch to Listening tab ("听书")
+        tapTab("听书", in: app)
+        let listeningTitle = app.staticTexts["听书"]
+        XCTAssertTrue(listeningTitle.waitForExistence(timeout: 8), "Listening title should appear")
+        sleep(1)
+        saveShot("audit_b40_08_listening")
+
+        // 11. Open Apple Podcasts Account / Settings Sheet via top-right "我的" avatar button
+        let accountBtn = app.buttons["我的"].firstMatch
+        XCTAssertTrue(accountBtn.waitForExistence(timeout: 8), "Top-right Account avatar button should exist")
+        accountBtn.tap()
+        let playbackRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '播放与源设置'")).firstMatch
+        XCTAssertTrue(playbackRow.waitForExistence(timeout: 8), "Account sheet should open with Playback Settings row")
+        sleep(1)
+        saveShot("audit_b40_09_account")
+
+        // Open Playback Settings and verify Force Playback + Preload + Load Balancing
+        playbackRow.tap()
+        let forceHeader = app.staticTexts["强制播放与音频独占"]
+        if !forceHeader.waitForExistence(timeout: 4) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(forceHeader.waitForExistence(timeout: 8), "Force playback section should appear")
+        saveShot("audit_b40_10_playback_settings")
+
+        // Toggle Force Playback on & off to verify interactive binding
+        let forceToggle = app.switches.matching(NSPredicate(format: "label CONTAINS '强制持续播放'")).firstMatch
+        if forceToggle.waitForExistence(timeout: 4) {
+            forceToggle.tap()
+            sleep(1)
+            forceToggle.tap()
+        }
+
         let settingsBack = app.navigationBars.buttons.element(boundBy: 0)
         if settingsBack.exists && settingsBack.isHittable { settingsBack.tap() }
         sleep(1)
 
-        // Scroll settings up so "关于 XMPro" clears the bottom MiniPlayer accessory bar cleanly
-        app.swipeUp()
-        sleep(1)
-        let aboutRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '关于 XMPro'")).firstMatch
-        XCTAssertTrue(aboutRow.waitForExistence(timeout: 8), "About row should exist")
-        aboutRow.tap()
-        let aboutTitle = app.staticTexts["XMPro for iOS"]
-        XCTAssertTrue(aboutTitle.waitForExistence(timeout: 8), "About view should open")
-        let versionLabel = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'v0.1.24 (b39)'")).firstMatch
-        XCTAssertTrue(versionLabel.waitForExistence(timeout: 8), "About view should display dynamic Build 39 version tag")
-        saveShot("audit_b36_09_about")
+        // Dismiss Account sheet
+        if app.navigationBars.buttons["完成"].exists {
+            app.navigationBars.buttons["完成"].tap()
+            sleep(1)
+        }
 
-        // 11. Background & foreground lifecycle verification while audio plays
+        // 12. Background & foreground lifecycle verification while audio plays
         XCUIDevice.shared.press(.home)
-        sleep(4)
+        sleep(3)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App should cleanly restore to foreground after background audio")
-        sleep(1)
     }
 }

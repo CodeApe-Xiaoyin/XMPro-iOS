@@ -19,12 +19,15 @@
 		5CE5B415C2500F941FEAC2D5 /* CoreAnimationWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBCDE2EEA00E00CCF2FDE0A7 /* CoreAnimationWidgets.swift */; };
 		C2E09223433A17DAB6010CD4 /* GlassTabBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E7386801100A1E9CBF61CBD /* GlassTabBar.swift */; };
 		DBE4476D6ADAC8A20624C083 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D89EFEACD37C748AF7C5D2C1 /* HomeView.swift */; };
+		7AD873EA3F7D1AE441542F56 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3621C1377EB58A3E426F7FF /* LibraryView.swift */; };
 		822CEBFE2D2ADDBF0788C3AD /* ListeningView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2282B65B7B0CD140FC89DF /* ListeningView.swift */; };
 		C670B0D308638BEC9238AD01 /* LoginViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDE84BAA0820D2CDEB3DCF26 /* LoginViews.swift */; };
 		0B17D4751C0694CD8EC944B4 /* PlayerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE0AFA5939D563D415623A9C /* PlayerViews.swift */; };
+		2A0ECE6004B201E05214A7F1 /* SearchTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 811D8A51513BAB1A4DFA656F /* SearchTabView.swift */; };
 		4D99E7EE6E98B4EE7604934B /* SettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D86647A83B2ED5978AE5A8C5 /* SettingsViews.swift */; };
 		0EFB254161581BFDA1E697F2 /* XMProApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C6DB87A1DB2A40549460EF8 /* XMProApp.swift */; };
 		4DE6267EBB59E3BBFC547A7F /* PlaybackSourceRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A9FBF50C8451554EC3E860 /* PlaybackSourceRouter.swift */; };
+		915466EE7EDBBEF2B0BD62B6 /* RssPodcastClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D6697AE4B33A3A05D8BEF56 /* RssPodcastClient.swift */; };
 		889D9FEAF5BC6D6196E90D56 /* ServerClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D9F590DA716BA2A5F7AEFC1 /* ServerClock.swift */; };
 		1736A5642ED58A5D59AD7FB4 /* TingyouClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E6536AF8EC461E2B247A332 /* TingyouClient.swift */; };
 		5858CC5151CDEF8E122247E9 /* XmlyClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFED062AF440E8F1FC1AD275 /* XmlyClient.swift */; };
@@ -62,12 +65,15 @@
 		CBCDE2EEA00E00CCF2FDE0A7 /* CoreAnimationWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CoreAnimationWidgets.swift"; path = "Sources/App/Views/CoreAnimationWidgets.swift"; sourceTree = "<group>"; };
 		3E7386801100A1E9CBF61CBD /* GlassTabBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "GlassTabBar.swift"; path = "Sources/App/Views/GlassTabBar.swift"; sourceTree = "<group>"; };
 		D89EFEACD37C748AF7C5D2C1 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HomeView.swift"; path = "Sources/App/Views/HomeView.swift"; sourceTree = "<group>"; };
+		B3621C1377EB58A3E426F7FF /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LibraryView.swift"; path = "Sources/App/Views/LibraryView.swift"; sourceTree = "<group>"; };
 		7C2282B65B7B0CD140FC89DF /* ListeningView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ListeningView.swift"; path = "Sources/App/Views/ListeningView.swift"; sourceTree = "<group>"; };
 		CDE84BAA0820D2CDEB3DCF26 /* LoginViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LoginViews.swift"; path = "Sources/App/Views/LoginViews.swift"; sourceTree = "<group>"; };
 		FE0AFA5939D563D415623A9C /* PlayerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PlayerViews.swift"; path = "Sources/App/Views/PlayerViews.swift"; sourceTree = "<group>"; };
+		811D8A51513BAB1A4DFA656F /* SearchTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SearchTabView.swift"; path = "Sources/App/Views/SearchTabView.swift"; sourceTree = "<group>"; };
 		D86647A83B2ED5978AE5A8C5 /* SettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsViews.swift"; path = "Sources/App/Views/SettingsViews.swift"; sourceTree = "<group>"; };
 		8C6DB87A1DB2A40549460EF8 /* XMProApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "XMProApp.swift"; path = "Sources/App/XMProApp.swift"; sourceTree = "<group>"; };
 		F1A9FBF50C8451554EC3E860 /* PlaybackSourceRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PlaybackSourceRouter.swift"; path = "Sources/Core/API/PlaybackSourceRouter.swift"; sourceTree = "<group>"; };
+		5D6697AE4B33A3A05D8BEF56 /* RssPodcastClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RssPodcastClient.swift"; path = "Sources/Core/API/RssPodcastClient.swift"; sourceTree = "<group>"; };
 		7D9F590DA716BA2A5F7AEFC1 /* ServerClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ServerClock.swift"; path = "Sources/Core/API/ServerClock.swift"; sourceTree = "<group>"; };
 		9E6536AF8EC461E2B247A332 /* TingyouClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TingyouClient.swift"; path = "Sources/Core/API/TingyouClient.swift"; sourceTree = "<group>"; };
 		BFED062AF440E8F1FC1AD275 /* XmlyClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "XmlyClient.swift"; path = "Sources/Core/API/XmlyClient.swift"; sourceTree = "<group>"; };
@@ -148,12 +154,15 @@
 				CBCDE2EEA00E00CCF2FDE0A7 /* CoreAnimationWidgets.swift */,
 				3E7386801100A1E9CBF61CBD /* GlassTabBar.swift */,
 				D89EFEACD37C748AF7C5D2C1 /* HomeView.swift */,
+				B3621C1377EB58A3E426F7FF /* LibraryView.swift */,
 				7C2282B65B7B0CD140FC89DF /* ListeningView.swift */,
 				CDE84BAA0820D2CDEB3DCF26 /* LoginViews.swift */,
 				FE0AFA5939D563D415623A9C /* PlayerViews.swift */,
+				811D8A51513BAB1A4DFA656F /* SearchTabView.swift */,
 				D86647A83B2ED5978AE5A8C5 /* SettingsViews.swift */,
 				8C6DB87A1DB2A40549460EF8 /* XMProApp.swift */,
 				F1A9FBF50C8451554EC3E860 /* PlaybackSourceRouter.swift */,
+				5D6697AE4B33A3A05D8BEF56 /* RssPodcastClient.swift */,
 				7D9F590DA716BA2A5F7AEFC1 /* ServerClock.swift */,
 				9E6536AF8EC461E2B247A332 /* TingyouClient.swift */,
 				BFED062AF440E8F1FC1AD275 /* XmlyClient.swift */,
@@ -304,12 +313,15 @@
 				5CE5B415C2500F941FEAC2D5 /* CoreAnimationWidgets.swift in Sources */,
 				C2E09223433A17DAB6010CD4 /* GlassTabBar.swift in Sources */,
 				DBE4476D6ADAC8A20624C083 /* HomeView.swift in Sources */,
+				7AD873EA3F7D1AE441542F56 /* LibraryView.swift in Sources */,
 				822CEBFE2D2ADDBF0788C3AD /* ListeningView.swift in Sources */,
 				C670B0D308638BEC9238AD01 /* LoginViews.swift in Sources */,
 				0B17D4751C0694CD8EC944B4 /* PlayerViews.swift in Sources */,
+				2A0ECE6004B201E05214A7F1 /* SearchTabView.swift in Sources */,
 				4D99E7EE6E98B4EE7604934B /* SettingsViews.swift in Sources */,
 				0EFB254161581BFDA1E697F2 /* XMProApp.swift in Sources */,
 				4DE6267EBB59E3BBFC547A7F /* PlaybackSourceRouter.swift in Sources */,
+				915466EE7EDBBEF2B0BD62B6 /* RssPodcastClient.swift in Sources */,
 				889D9FEAF5BC6D6196E90D56 /* ServerClock.swift in Sources */,
 				1736A5642ED58A5D59AD7FB4 /* TingyouClient.swift in Sources */,
 				5858CC5151CDEF8E122247E9 /* XmlyClient.swift in Sources */,
@@ -395,7 +407,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 39;
+				CURRENT_PROJECT_VERSION = 40;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
@@ -419,7 +431,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 39;
+				CURRENT_PROJECT_VERSION = 40;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;

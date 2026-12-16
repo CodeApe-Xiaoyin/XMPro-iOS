@@ -990,4 +990,307 @@ final class XMProCoreTests: XCTestCase {
             }
         }
     }
+
+    func testPlaybackPreloadPolicyProtectsVipRiskControlAndBackgroundMemory() throws {
+        // 1. Ximalaya VIP track: must NOT preload early (e.g. 20s into a 10-min chapter) to avoid rapid-skip VIP spam
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: false,
+                positionMs: 20_000, durationMs: 600_000, outroSkipMs: 0,
+                nextIsLocal: false, nextPrimaryRoute: .ximalaya, nextKnownPaid: true,
+                signedIn: true, accountInCooldown: false
+            ),
+            .skip
+        )
+
+        // 2. Ximalaya VIP track: MUST preload within <= 35s of effective end (taking outro skip into account!)
+        // 600s duration - 15s outro = 585s effective; at 555s remaining is 30s <= 35s -> resolveAndBuffer
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: false,
+                positionMs: 555_000, durationMs: 600_000, outroSkipMs: 15_000,
+                nextIsLocal: false, nextPrimaryRoute: .ximalaya, nextKnownPaid: true,
+                signedIn: true, accountInCooldown: false
+            ),
+            .resolveAndBuffer
+        )
+
+        // 3. Ximalaya VIP track: must still wait for vipMinPlayedSeconds (15s) even if user just seeked near the end?
+        // Wait: if positionMs is 580s (already >= 15s), it preloads; if short 30s track at 5s (<50%), skips; at 16s (>=50%), preloads!
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: false,
+                positionMs: 5_000, durationMs: 30_000, outroSkipMs: 0,
+                nextIsLocal: false, nextPrimaryRoute: .ximalaya, nextKnownPaid: true,
+                signedIn: true, accountInCooldown: false
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: false,
+                positionMs: 16_000, durationMs: 30_000, outroSkipMs: 0,
+                nextIsLocal: false, nextPrimaryRoute: .ximalaya, nextKnownPaid: true,
+                signedIn: true, accountInCooldown: false
+            ),
+            .resolveAndBuffer
+        )
+
+        // 4. Tingyou backup source in foreground: preloads quickly after 5s so manual "Next" taps switch instantly
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: false,
+                positionMs: 3_000, durationMs: 600_000, outroSkipMs: 0,
+                nextIsLocal: false, nextPrimaryRoute: .tingyou, nextKnownPaid: true,
+                signedIn: false, accountInCooldown: false
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: false,
+                positionMs: 6_000, durationMs: 600_000, outroSkipMs: 0,
+                nextIsLocal: false, nextPrimaryRoute: .tingyou, nextKnownPaid: true,
+                signedIn: false, accountInCooldown: false
+            ),
+            .resolveAndBuffer
+        )
+
+        // 5. Background mode: even Tingyou/Local must wait until <= 35s before end to save background Jetsam RAM
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: true,
+                positionMs: 60_000, durationMs: 600_000, outroSkipMs: 0,
+                nextIsLocal: false, nextPrimaryRoute: .tingyou, nextKnownPaid: true,
+                signedIn: false, accountInCooldown: false
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: true,
+                positionMs: 570_000, durationMs: 600_000, outroSkipMs: 0,
+                nextIsLocal: false, nextPrimaryRoute: .tingyou, nextKnownPaid: true,
+                signedIn: false, accountInCooldown: false
+            ),
+            .resolveAndBuffer
+        )
+
+        // 6. Guardrails: disabled / repeatOne / sleepRemainingTracks == 1 / suspectedVoiceRiskControl must ALWAYS skip
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: false, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: false,
+                positionMs: 580_000, durationMs: 600_000, outroSkipMs: 0,
+                nextIsLocal: true, nextPrimaryRoute: .local, nextKnownPaid: false,
+                signedIn: true, accountInCooldown: false
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: true, sleepRemainingTracks: 0, isInBackground: false,
+                positionMs: 580_000, durationMs: 600_000, outroSkipMs: 0,
+                nextIsLocal: true, nextPrimaryRoute: .local, nextKnownPaid: false,
+                signedIn: true, accountInCooldown: false
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: false,
+                repeatOne: false, sleepRemainingTracks: 1, isInBackground: false,
+                positionMs: 580_000, durationMs: 600_000, outroSkipMs: 0,
+                nextIsLocal: true, nextPrimaryRoute: .local, nextKnownPaid: false,
+                signedIn: true, accountInCooldown: false
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            PlaybackPreloadPolicy.evaluate(
+                enabled: true, isPlaying: true, isResolving: false, suspectedVoiceRiskControl: true,
+                repeatOne: false, sleepRemainingTracks: 0, isInBackground: false,
+                positionMs: 580_000, durationMs: 600_000, outroSkipMs: 0,
+                nextIsLocal: false, nextPrimaryRoute: .tingyou, nextKnownPaid: true,
+                signedIn: true, accountInCooldown: false
+            ),
+            .skip
+        )
+
+        // 7. AppContainer setting defaults to true and persists toggle cleanly
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xmpro_preload_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let defaults = UserDefaults(suiteName: "xmpro.preload.\(UUID().uuidString)")!
+        let container = AppContainer(directory: dir, defaults: defaults)
+        XCTAssertTrue(container.preloadNextEnabled())
+        container.setPreloadNextEnabled(false)
+        XCTAssertFalse(container.preloadNextEnabled())
+        container.setPreloadNextEnabled(true)
+        XCTAssertTrue(container.preloadNextEnabled())
+    }
+
+    func testRssPodcastClientParsesFeedAndDiscoversHtmlAndDirectUrls() throws {
+        // 1. RSS 2.0 + iTunes tags + HTML description stripping + duration formats
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>科技漫谈 Podcast</title>
+            <itunes:author>主播小宇</itunes:author>
+            <description><![CDATA[<p>每周深度聊 <b>Apple</b> 与 AI 技术</p>]]></description>
+            <itunes:image href="https://cdn.example.com/cover.jpg" />
+            <item>
+              <guid>ep-001</guid>
+              <title>第 1 期：SwiftUI 架构演进</title>
+              <enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg" />
+              <itunes:duration>01:02:05</itunes:duration>
+              <description>第一期内容简介</description>
+            </item>
+            <item>
+              <guid>ep-002</guid>
+              <title>第 2 期：低内存音频流设计</title>
+              <enclosure url="https://cdn.example.com/ep2.m4a" type="audio/mp4" />
+              <itunes:duration>754</itunes:duration>
+            </item>
+          </channel>
+        </rss>
+        """
+        let album = try RssPodcastClient.parseRssXml(
+            Data(xml.utf8),
+            sourceUrl: "https://feeds.example.com/tech.xml"
+        )
+        XCTAssertEqual(album.kind, .rss)
+        XCTAssertTrue(album.id.hasPrefix("rss:"))
+        XCTAssertEqual(album.title, "科技漫谈 Podcast")
+        XCTAssertEqual(album.author, "主播小宇")
+        XCTAssertEqual(album.coverUrl, "https://cdn.example.com/cover.jpg")
+        XCTAssertEqual(album.intro, "每周深度聊 Apple 与 AI 技术")
+        XCTAssertEqual(album.episodes.count, 2)
+        XCTAssertTrue(album.episodes[0].isCustomStream)
+        XCTAssertEqual(album.episodes[0].streamUrl, "https://cdn.example.com/ep1.mp3")
+        XCTAssertEqual(album.episodes[0].duration, 3725, accuracy: 0.1)
+        XCTAssertEqual(album.episodes[1].streamUrl, "https://cdn.example.com/ep2.m4a")
+        XCTAssertEqual(album.episodes[1].duration, 754, accuracy: 0.1)
+        XCTAssertEqual(album.episodes[1].audioExt, "m4a")
+
+        // 1b. Refreshing RSS feed after a NEW episode is prepended must keep stable Track IDs for existing episodes
+        let refreshedXml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>科技漫谈 Podcast</title>
+            <item>
+              <guid>ep-003</guid>
+              <title>第 3 期：最新上新</title>
+              <enclosure url="https://cdn.example.com/ep3.mp3" type="audio/mpeg" />
+            </item>
+            <item>
+              <guid>ep-001</guid>
+              <title>第 1 期：SwiftUI 架构演进</title>
+              <enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg" />
+            </item>
+          </channel>
+        </rss>
+        """
+        let refreshed = try RssPodcastClient.parseRssXml(
+            Data(refreshedXml.utf8),
+            sourceUrl: "https://feeds.example.com/tech.xml"
+        )
+        XCTAssertEqual(refreshed.episodes.count, 2)
+        XCTAssertEqual(
+            refreshed.episodes[1].id,
+            album.episodes[0].id,
+            "Existing episode ID must remain stable when a new episode is prepended to RSS feed"
+        )
+
+        // 2. HTML <link rel="alternate" type="application/rss+xml"> discovery (including &amp; entity decoding)
+        let html = """
+        <html><head>
+          <link rel="alternate" type="application/rss+xml" title="Feed" href="/podcast/feed.xml?fmt=rss&amp;v=2" />
+        </head><body></body></html>
+        """
+        let discovered = RssPodcastClient.discoverRssLink(inHtml: html, baseUrlString: "https://blog.example.com/show")
+        XCTAssertEqual(discovered, "https://blog.example.com/podcast/feed.xml?fmt=rss&v=2")
+
+        // 3. Ximalaya album ID extraction
+        XCTAssertEqual(RssPodcastClient.extractXimalayaAlbumId(from: "https://www.ximalaya.com/album/129777333"), "129777333")
+        XCTAssertEqual(RssPodcastClient.extractXimalayaAlbumId(from: "https://m.ximalaya.com/youshengshu/129777333/"), "129777333")
+        XCTAssertEqual(RssPodcastClient.extractXimalayaAlbumId(from: "129777333"), "129777333")
+        XCTAssertNil(RssPodcastClient.extractXimalayaAlbumId(from: "https://feeds.example.com/podcast.xml"))
+
+        // 4. Direct audio URL recognition & multi-line album creation
+        XCTAssertTrue(RssPodcastClient.looksLikeDirectAudioUrl("https://cdn.example.com/track01.mp3?token=abc"))
+        XCTAssertTrue(RssPodcastClient.looksLikeDirectAudioUrl("https://cdn.example.com/live/index.m3u8"))
+        XCTAssertFalse(RssPodcastClient.looksLikeDirectAudioUrl("https://feeds.example.com/feed.xml"))
+
+        let direct = try RssPodcastClient.buildDirectAudioAlbum(
+            urls: ["https://cdn.example.com/chapter_1.mp3", "https://cdn.example.com/chapter_2.m4a"],
+            customTitle: "我的直链合集"
+        )
+        XCTAssertEqual(direct.kind, .direct)
+        XCTAssertEqual(direct.title, "我的直链合集")
+        XCTAssertEqual(direct.episodes.count, 2)
+        XCTAssertEqual(direct.episodes[0].streamUrl, "https://cdn.example.com/chapter_1.mp3")
+        XCTAssertEqual(direct.episodes[1].audioExt, "m4a")
+    }
+
+    func testCustomAlbumForcePlaybackAndApplePodcastsThemePersistence() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xmpro_podcasts_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "xmpro.podcasts.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+
+        let c1 = AppContainer(directory: dir, defaults: defaults)
+
+        // 1. Default theme seed color is Apple Podcasts Purple (#8C2CF8) and legacy coral migrates automatically
+        XCTAssertEqual(c1.seedColor(), 0xFF8C2CF8)
+        c1.setSeedColor(0xFFE57373) // simulate old persisted coral seed
+        XCTAssertEqual(c1.seedColor(), 0xFF8C2CF8, "Legacy coral seed color should migrate to Apple Podcasts purple")
+        c1.setSeedColor(0xFF0A84FF) // explicit non-coral user choice should be preserved
+        XCTAssertEqual(c1.seedColor(), 0xFF0A84FF)
+
+        // 2. Force playback setting defaults false and persists across reload
+        XCTAssertFalse(c1.forcePlaybackEnabled())
+        c1.setForcePlaybackEnabled(true)
+        XCTAssertTrue(c1.forcePlaybackEnabled())
+
+        // 3. Custom album save + reload + RSS track round-trip in Bookmark & PlayPosition
+        let direct = try RssPodcastClient.buildDirectAudioAlbum(
+            urls: ["https://audio.example.com/ep01.mp3"],
+            customTitle: "测试播客"
+        )
+        let savedList = c1.saveCustomAlbum(direct)
+        XCTAssertEqual(savedList.count, 1)
+        let rssTrack = direct.episodes[0]
+        _ = c1.rememberPosition(track: rssTrack, positionSeconds: 123.5)
+        _ = c1.addBookmark(track: rssTrack, positionMs: 123_500)
+        c1.flushStorage()
+
+        // Reload container from same disk directory
+        let c2 = AppContainer(directory: dir, defaults: defaults)
+        XCTAssertTrue(c2.forcePlaybackEnabled())
+        XCTAssertEqual(c2.customAlbums().count, 1)
+        XCTAssertEqual(c2.customAlbums().first?.title, "测试播客")
+        XCTAssertEqual(c2.customAlbums().first?.episodes.first?.streamUrl, "https://audio.example.com/ep01.mp3")
+
+        let restoredBookmarks = c2.bookmarks()
+        XCTAssertEqual(restoredBookmarks.count, 1)
+        XCTAssertEqual(restoredBookmarks.first?.track.id, rssTrack.id)
+        XCTAssertEqual(restoredBookmarks.first?.track.streamUrl, "https://audio.example.com/ep01.mp3")
+
+        let restoredPositions = c2.positions().filter { $0.track.albumKey == rssTrack.albumKey }
+        XCTAssertEqual(restoredPositions.first?.track.streamUrl, "https://audio.example.com/ep01.mp3")
+
+        let afterRemove = c2.removeCustomAlbum(id: direct.id)
+        XCTAssertTrue(afterRemove.isEmpty)
+    }
 }

@@ -11,6 +11,7 @@ public final class AppContainer {
     public let credentials: SecureCredentials
     public let http: XmlyHttp
     public let sourceRouter: PlaybackSourceRouter
+    public let rssClient: RssPodcastClient
     public private(set) var downloads: DownloadManager!
     @MainActor private var claiming = false
     @MainActor private var retryClaimAfterByAccount: [String: Date] = [:]
@@ -47,6 +48,7 @@ public final class AppContainer {
         self.credentials = SecureCredentials(directory: baseDir)
         self.http = XmlyHttp()
         self.sourceRouter = PlaybackSourceRouter()
+        self.rssClient = RssPodcastClient()
 
         if let saved = defaults.string(forKey: deviceIdKey), !saved.isEmpty {
             self.deviceId = saved
@@ -86,8 +88,19 @@ public final class AppContainer {
         }
     }
 
-    /// 离线下载专用的多源负载均衡解析：账号未登录或触发风控时自动无缝切至听友备用源。
+    /// 离线下载专用的多源负载均衡解析：账号未登录或触发风控时自动无缝切至听友备用源；RSS/直链直接返回直链。
     private func resolveForDownload(track: Track, quality: String) async throws -> ResolvedAudio {
+        if let direct = track.streamUrl, !direct.isEmpty {
+            return ResolvedAudio(
+                url: direct,
+                headers: ["User-Agent": XmlyUserAgent.mobileWeb],
+                requiresReward: false,
+                track: track,
+                actualQuality: "rss_audio",
+                accountIdentity: XmlyClient.anonymous,
+                provider: .rss
+            )
+        }
         let identity = self.activeAccount
         let signedIn = (identity != nil)
         let inCooldown = isAccountInCooldown(identity)
@@ -156,7 +169,7 @@ public final class AppContainer {
                     if lastError == nil { lastError = error }
                     if !hasFallback { throw lastError ?? error }
                 }
-            case .local:
+            case .rss, .local:
                 continue
             }
         }
@@ -804,9 +817,40 @@ public final class AppContainer {
 
     // MARK: - Bookmarks, Positions & PlaySession
 
+    public func customAlbums() -> [CustomPodcastAlbum] {
+        guard let rows = store.state()["customAlbums"] as? [[String: Any]] else { return [] }
+        return rows.compactMap { CustomPodcastAlbum.fromDictionary($0) }
+            .sorted { $0.updatedAtMs > $1.updatedAtMs }
+    }
+
+    @discardableResult
+    public func saveCustomAlbum(_ album: CustomPodcastAlbum) -> [CustomPodcastAlbum] {
+        try? store.transaction(immediateDiskFlush: true) { state in
+            var rows = (state["customAlbums"] as? [[String: Any]]) ?? []
+            rows.removeAll { ($0["id"] as? String) == album.id || ($0["source_url"] as? String) == album.sourceUrl }
+            rows.insert(album.toDictionary(), at: 0)
+            state["customAlbums"] = rows
+        }
+        return customAlbums()
+    }
+
+    @discardableResult
+    public func removeCustomAlbum(id: String) -> [CustomPodcastAlbum] {
+        try? store.transaction(immediateDiskFlush: true) { state in
+            var rows = (state["customAlbums"] as? [[String: Any]]) ?? []
+            rows.removeAll { ($0["id"] as? String) == id }
+            state["customAlbums"] = rows
+        }
+        return customAlbums()
+    }
+
+    private func effectiveLibraryBucket() -> String {
+        activeAccount ?? "_local_guest"
+    }
+
     public func bookmarks() -> [Bookmark] {
-        guard let identity = activeAccount,
-              let library = store.state()["library"] as? [String: Any],
+        let identity = effectiveLibraryBucket()
+        guard let library = store.state()["library"] as? [String: Any],
               let account = library[identity] as? [String: Any],
               let items = account["bookmarks"] as? [[String: Any]] else { return [] }
         return items.compactMap { Bookmark.fromDictionary($0) }.sorted { $0.createdAt > $1.createdAt }
@@ -814,9 +858,9 @@ public final class AppContainer {
 
     @discardableResult
     public func addBookmark(track: Track, positionMs: Int64) -> [Bookmark] {
-        guard let identity = activeAccount else { return [] }
+        let identity = effectiveLibraryBucket()
         let pos = max(0, positionMs)
-        try? store.transaction { state in
+        try? store.transaction(immediateDiskFlush: true) { state in
             var library = (state["library"] as? [String: Any]) ?? [:]
             var account = (library[identity] as? [String: Any]) ?? [:]
             let existing = (account["bookmarks"] as? [[String: Any]]) ?? []
@@ -831,8 +875,8 @@ public final class AppContainer {
 
     @discardableResult
     public func removeBookmark(trackId: String) -> [Bookmark] {
-        guard let identity = activeAccount else { return [] }
-        try? store.transaction { state in
+        let identity = effectiveLibraryBucket()
+        try? store.transaction(immediateDiskFlush: true) { state in
             var library = (state["library"] as? [String: Any]) ?? [:]
             guard var account = library[identity] as? [String: Any],
                   let existing = account["bookmarks"] as? [[String: Any]] else { return }
@@ -844,8 +888,8 @@ public final class AppContainer {
     }
 
     public func positions() -> [PlayPosition] {
-        guard let identity = activeAccount,
-              let library = store.state()["library"] as? [String: Any],
+        let identity = effectiveLibraryBucket()
+        guard let library = store.state()["library"] as? [String: Any],
               let account = library[identity] as? [String: Any],
               let items = account["positions"] as? [[String: Any]] else { return [] }
         return items.compactMap { PlayPosition.fromDictionary($0) }
@@ -853,9 +897,10 @@ public final class AppContainer {
 
     @discardableResult
     public func rememberPosition(track: Track, positionSeconds: Double) -> [PlayPosition] {
-        guard let identity = activeAccount, !track.albumKey.isEmpty, positionSeconds.isFinite else {
+        guard !track.albumKey.isEmpty, positionSeconds.isFinite else {
             return positions()
         }
+        let identity = effectiveLibraryBucket()
         let pos = max(0, min(positionSeconds, 2_147_483_647))
         let entry = PlayPosition(track: track, positionSeconds: pos, at: Int64(Date().timeIntervalSince1970 * 1000)).toDictionary()
         try? store.transaction { state in
@@ -920,9 +965,10 @@ public final class AppContainer {
     public func seedColor() -> UInt32 {
         if let n = appearanceDict()["seedColor"] as? NSNumber {
             let v = UInt32(bitPattern: Int32(truncatingIfNeeded: n.int64Value))
-            if v != 0 { return v }
+            // 将旧版默认珊瑚红自动迁移为全新 Apple 播客紫 (#8C2CF8)
+            if v != 0 && v != 0xFFE57373 { return v }
         }
-        return 0xFFE57373
+        return 0xFF8C2CF8
     }
 
     public func setSeedColor(_ argb: UInt32) {
@@ -1009,6 +1055,22 @@ public final class AppContainer {
 
     public func setSourceStrategy(_ strategy: PlaybackSourceStrategy) {
         updatePlayback { $0["sourceStrategy"] = strategy.rawValue }
+    }
+
+    public func preloadNextEnabled() -> Bool {
+        (playbackDict()["preloadNext"] as? Bool) ?? true
+    }
+
+    public func setPreloadNextEnabled(_ enabled: Bool) {
+        updatePlayback { $0["preloadNext"] = enabled }
+    }
+
+    public func forcePlaybackEnabled() -> Bool {
+        (playbackDict()["forcePlayback"] as? Bool) ?? false
+    }
+
+    public func setForcePlaybackEnabled(_ enabled: Bool) {
+        updatePlayback { $0["forcePlayback"] = enabled }
     }
 
     public func listeningTabOrder() -> [String] {

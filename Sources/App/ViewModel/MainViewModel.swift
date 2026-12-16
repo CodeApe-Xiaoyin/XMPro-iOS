@@ -6,34 +6,39 @@ import UIKit
 
 public enum AppRoute: Hashable {
     case album(id: String, seed: Album?)
+    case customAlbum(id: String)
     case user(uid: String)
 }
 
 public enum MainDestination: Int, CaseIterable, Identifiable {
     case home = 0
     case listening = 1
-    case settings = 2
+    case library = 2
+    case search = 3
 
     public var id: Int { rawValue }
     public var title: String {
         switch self {
         case .home: return "主页"
         case .listening: return "听书"
-        case .settings: return "我的"
+        case .library: return "资料库"
+        case .search: return "搜索"
         }
     }
     public var icon: String {
         switch self {
         case .home: return "house"
-        case .listening: return "headphones"
-        case .settings: return "person.crop.circle"
+        case .listening: return "square.grid.2x2"
+        case .library: return "rectangle.stack"
+        case .search: return "magnifyingglass"
         }
     }
     public var activeIcon: String {
         switch self {
         case .home: return "house.fill"
-        case .listening: return "headphones"
-        case .settings: return "person.crop.circle.fill"
+        case .listening: return "square.grid.2x2.fill"
+        case .library: return "rectangle.stack.fill"
+        case .search: return "magnifyingglass"
         }
     }
 }
@@ -94,6 +99,15 @@ public struct DanmakuEntry: Identifiable, Equatable {
     public let highlighted: Bool
 }
 
+public struct HomeEditorialShelf: Identifiable {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let query: String
+    public let albums: [Album]
+    public let stats: [String: HomeAlbumStats]
+}
+
 @MainActor
 public final class PlaybackProgressStore: ObservableObject {
     @Published public var isPlaying: Bool = false
@@ -113,10 +127,18 @@ public final class MainViewModel: ObservableObject {
     @Published public var destination: MainDestination = .home
     @Published public var homePath: [AppRoute] = []
     @Published public var listeningPath: [AppRoute] = []
-    @Published public var settingsPath: [AppRoute] = []
+    @Published public var libraryPath: [AppRoute] = []
+    @Published public var searchPath: [AppRoute] = []
+    @Published public var accountSheetOpen: Bool = false
+    @Published public var addUrlSheetOpen: Bool = false
     @Published public var playerOpen: Bool = false
     @Published public var toastMessage: String?
     private var toastTask: Task<Void, Never>?
+
+    // MARK: - Library Custom RSS / URL Albums
+    @Published public var customAlbums: [CustomPodcastAlbum] = []
+    @Published public var customAlbumImporting: Bool = false
+    @Published public var customAlbumRefreshingId: String?
 
     // MARK: - Appearance
     @Published public var themeMode: String = "system"
@@ -161,6 +183,15 @@ public final class MainViewModel: ObservableObject {
     @Published public var novelLoading: Bool = false
     private var novelPage: Int = 1
     private var novelSeq: Int = 0
+
+    // MARK: - Home Editorial Storefront Shelves
+    @Published public var homeNewBooks: [Album] = []
+    @Published public var homeNewBooksStats: [String: HomeAlbumStats] = [:]
+    @Published public var homeGenreShelves: [HomeEditorialShelf] = []
+    @Published public var homeCrosstalkAlbums: [Album] = []
+    @Published public var homeCrosstalkStats: [String: HomeAlbumStats] = [:]
+    private var editorialLoadedOnce: Bool = false
+    private var editorialTask: Task<Void, Never>?
 
     // MARK: - Search
     @Published public var searchQuery: String = ""
@@ -252,6 +283,8 @@ public final class MainViewModel: ObservableObject {
     @Published public var officialSkipSegment: AlbumSkipSegment?
     @Published public var danmakuEnabled: Bool = true
     @Published public var danmakuEntries: [DanmakuEntry] = []
+    @Published public var preloadNextEnabled: Bool = true
+    @Published public var forcePlaybackEnabled: Bool = false
 
     // Sleep timer
     @Published public var sleepDeadline: Date?
@@ -307,6 +340,20 @@ public final class MainViewModel: ObservableObject {
     private var lastObservedBeijingDay: String = XmlyRewards.beijingDayKey(ms: ServerClock.shared.now())
     private var midnightTickCounter: Int = 0
     private var lastForegroundHistorySyncAt: Date = .distantPast
+    private struct PrefetchedTrack {
+        let trackId: String
+        let resolved: ResolvedAudio
+        let strategy: PlaybackSourceStrategy
+        let quality: String
+        let accountIdentity: String?
+        let createdAt: Date
+    }
+
+    private var prefetchedNext: PrefetchedTrack?
+    private var preloadTask: Task<PrefetchedTrack?, Never>?
+    private var preloadingTrackId: String?
+    private var preloadFailedTrackIds: Set<String> = []
+    private var memoryWarningObserver: NSObjectProtocol?
     private var searchGeneration = 0
     private var queueExpandTask: Task<Void, Never>?
 
@@ -326,6 +373,15 @@ public final class MainViewModel: ObservableObject {
         restoreSession()
         startTicker()
         startAutoClaimLoop()
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.invalidatePreload()
+            }
+        }
 
         Task {
             await loadHome()
@@ -343,6 +399,10 @@ public final class MainViewModel: ObservableObject {
         queueExpandTask?.cancel()
         playbackTask?.cancel()
         recoveryTask?.cancel()
+        preloadTask?.cancel()
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
     }
 
     public var currentAccount: AccountSummary? {
@@ -406,7 +466,7 @@ public final class MainViewModel: ObservableObject {
     }
 
     public var hasMoreAlbumQueuePages: Bool {
-        guard !queueAlbumId.isEmpty else { return false }
+        guard !queueAlbumId.isEmpty, !queueAlbumId.hasPrefix("rss:") else { return false }
         if queueAlbumTotal <= 0 { return true }
         return lastLoadedOfficialPosition < queueAlbumTotal
     }
@@ -437,12 +497,16 @@ public final class MainViewModel: ObservableObject {
         outroSkipSeconds = container.outroSkipSeconds()
         danmakuEnabled = container.danmakuEnabled()
         sourceStrategy = container.sourceStrategy()
+        preloadNextEnabled = container.preloadNextEnabled()
+        forcePlaybackEnabled = container.forcePlaybackEnabled()
         listeningTabOrder = ListeningTabKey.normalize(container.listeningTabOrder())
         player.setSpeed(playSpeed)
         player.setVolume(playVolume)
+        player.setForcePlayback(forcePlaybackEnabled)
         refreshAccounts()
         refreshBookmarks()
         refreshLocalPositions()
+        refreshCustomAlbums()
         refreshSourceHealth()
     }
 
@@ -542,6 +606,8 @@ public final class MainViewModel: ObservableObject {
         playingQuality = session.quality
         if session.quality == "tingyou_aac" {
             playingSourceProvider = .tingyou
+        } else if session.quality == "rss_audio" || session.track.isCustomStream {
+            playingSourceProvider = .rss
         } else if session.quality == "本地文件" || container.downloads.hasLocal(trackId: session.track.id) {
             playingSourceProvider = .local
         } else {
@@ -602,6 +668,13 @@ public final class MainViewModel: ObservableObject {
 
         // Aggressive memory trim for iOS background audio (Jetsam protection)
         player.setBackgroundMode(true)
+        let bgDurSec = Double(max(0, progress.durationMs - (skipTrimEnabled ? effectiveOutroMs() : 0))) / 1000.0
+        let bgPosSec = Double(max(0, progress.positionMs)) / 1000.0
+        let bgRemainingSec = bgDurSec > 0 ? max(0, bgDurSec - bgPosSec) : .infinity
+        if bgRemainingSec > PlaybackPreloadPolicy.backgroundWarmLeadSeconds + 10 {
+            // 距本集结束还较远时，退后台立即释放预挂起的 AVPlayerItem 缓冲，临近结束时再自动轻量化预热
+            invalidatePreload(keepResolvedCache: true)
+        }
         container.sourceRouter.purgeCaches(keepingAlbumKey: playingTrack?.albumKey)
         container.clearAlbumMetadataCache(keepingAlbumKey: playingTrack?.albumKey)
         danmakuCache.removeAll()
@@ -714,13 +787,16 @@ public final class MainViewModel: ObservableObject {
                 let threshold = max(2_000, durMs - outroMs)
                 if posMs >= threshold {
                     outroSkippedTrackId = track.id
-                    player.pause()
+                    player.pauseForTransition()
                     player.beginBackgroundTransition()
                     handleTrackEnded(mediaId: track.id)
                     return
                 }
             }
         }
+
+        // 下一集智能预加载（本地/听友/免费源稳定后预热，喜马拉雅 VIP 仅临近播完 ≤ 35s 触发）
+        maybePreloadNextTrack()
 
         // Periodic progress sync (every 60s)
         if Date().timeIntervalSince(lastSyncAt) >= 60 {
@@ -836,10 +912,129 @@ public final class MainViewModel: ObservableObject {
             if !allCategories.isEmpty && categoryAlbums.isEmpty {
                 await loadCategoryAlbums(reset: true)
             }
+            triggerEditorialShelvesLoad(force: !editorialLoadedOnce)
         } catch {
             homeError = error.localizedDescription
         }
         homeLoading = false
+    }
+
+    public func openSearchWithQuery(_ query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        destination = .search
+        popToRoot(for: .search)
+        searchQuery = q
+        performSearch(kind: "album")
+    }
+
+    public func triggerEditorialShelvesLoad(force: Bool = false) {
+        if !force && editorialLoadedOnce && !homeGenreShelves.isEmpty { return }
+        editorialTask?.cancel()
+        editorialTask = Task { [weak self] in
+            guard let self else { return }
+            await self.loadEditorialShelves()
+        }
+    }
+
+    private func loadEditorialShelves() async {
+        guard let client = try? container.client(container.activeAccount) else { return }
+        let exp = XmlyExperience(client: client)
+        let flatCats = allCategories.flatMap { $0.categories }
+        let audiobookSubs = Set(flatCats.first(where: { $0.id == 3 })?.subcategories.map { $0.name } ?? [])
+
+        func pickSub(_ candidates: [String]) -> String? {
+            for name in candidates where audiobookSubs.contains(name) {
+                return name
+            }
+            return candidates.first
+        }
+
+        let crosstalkCatId = flatCats.first(where: { $0.name.contains("相声") || $0.name.contains("评书") })?.id ?? 12
+        let historyCatId = flatCats.first(where: { $0.name.contains("历史") })?.id ?? 9
+
+        let fantasySub = pickSub(["幻想", "仙侠幻想", "玄幻"])
+        let suspenseSub = pickSub(["悬疑", "悬疑推理"])
+        let urbanSub = pickSub(["都市", "都市重生"])
+        let romanceSub = pickSub(["言情", "古风言情"])
+
+        async let newBooksReq = try? exp.categoryAlbums(categoryId: 3, subcategory: nil, sort: 2, page: 1, pageSize: 12)
+        async let fantasyReq = try? exp.categoryAlbums(categoryId: 3, subcategory: fantasySub, sort: 1, page: 1, pageSize: 10)
+        async let suspenseReq = try? exp.categoryAlbums(categoryId: 3, subcategory: suspenseSub, sort: 1, page: 1, pageSize: 10)
+        async let urbanReq = try? exp.categoryAlbums(categoryId: 3, subcategory: urbanSub, sort: 1, page: 1, pageSize: 10)
+        async let romanceReq = try? exp.categoryAlbums(categoryId: 3, subcategory: romanceSub, sort: 1, page: 1, pageSize: 10)
+        async let historyReq = try? exp.categoryAlbums(categoryId: historyCatId, subcategory: nil, sort: 1, page: 1, pageSize: 10)
+        async let crosstalkReq = try? exp.categoryAlbums(categoryId: crosstalkCatId, subcategory: nil, sort: 1, page: 1, pageSize: 10)
+
+        let (newBooks, fantasy, suspense, urban, romance, history, crosstalk) = await (
+            newBooksReq, fantasyReq, suspenseReq, urbanReq, romanceReq, historyReq, crosstalkReq
+        )
+        guard !Task.isCancelled else { return }
+
+        if let newBooks, !newBooks.albums.isEmpty {
+            homeNewBooks = newBooks.albums
+            homeNewBooksStats = newBooks.stats
+        }
+        if let crosstalk, !crosstalk.albums.isEmpty {
+            homeCrosstalkAlbums = crosstalk.albums
+            homeCrosstalkStats = crosstalk.stats
+        }
+
+        var shelves: [HomeEditorialShelf] = []
+        if let fantasy, !fantasy.albums.isEmpty {
+            shelves.append(HomeEditorialShelf(
+                id: "fantasy",
+                title: "玄幻奇幻",
+                subtitle: "东方玄幻与仙侠大作",
+                query: "玄幻",
+                albums: fantasy.albums,
+                stats: fantasy.stats
+            ))
+        }
+        if let suspense, !suspense.albums.isEmpty {
+            shelves.append(HomeEditorialShelf(
+                id: "suspense",
+                title: "悬疑推理",
+                subtitle: "高能烧脑与惊悚探案",
+                query: "悬疑推理",
+                albums: suspense.albums,
+                stats: suspense.stats
+            ))
+        }
+        if let urban, !urban.albums.isEmpty {
+            shelves.append(HomeEditorialShelf(
+                id: "urban",
+                title: "都市现代",
+                subtitle: "热血逆袭与职场人生",
+                query: "都市",
+                albums: urban.albums,
+                stats: urban.stats
+            ))
+        }
+        if let history, !history.albums.isEmpty {
+            shelves.append(HomeEditorialShelf(
+                id: "history",
+                title: "历史人文",
+                subtitle: "品读历史与文化经典",
+                query: "历史",
+                albums: history.albums,
+                stats: history.stats
+            ))
+        }
+        if let romance, !romance.albums.isEmpty {
+            shelves.append(HomeEditorialShelf(
+                id: "romance",
+                title: "言情古风",
+                subtitle: "甜宠虐恋与权谋古韵",
+                query: "言情",
+                albums: romance.albums,
+                stats: romance.stats
+            ))
+        }
+        if !shelves.isEmpty {
+            homeGenreShelves = shelves
+            editorialLoadedOnce = true
+        }
     }
 
     private func applyChannelPreferences() {
@@ -1132,8 +1327,10 @@ public final class MainViewModel: ObservableObject {
             if homePath.last != route { homePath.append(route) }
         case .listening:
             if listeningPath.last != route { listeningPath.append(route) }
-        case .settings:
-            if settingsPath.last != route { settingsPath.append(route) }
+        case .library:
+            if libraryPath.last != route { libraryPath.append(route) }
+        case .search:
+            if searchPath.last != route { searchPath.append(route) }
         }
     }
 
@@ -1141,13 +1338,82 @@ public final class MainViewModel: ObservableObject {
         switch tab {
         case .home: homePath.removeAll()
         case .listening: listeningPath.removeAll()
-        case .settings: settingsPath.removeAll()
+        case .library: libraryPath.removeAll()
+        case .search: searchPath.removeAll()
         }
     }
 
     public func openAlbum(albumId: String, seed: Album? = nil) {
+        if albumId.hasPrefix("rss:") {
+            openCustomAlbum(id: albumId)
+            return
+        }
         guard let cleanId = try? XmlyIdentifiers.identifier(albumId) else { return }
         pushRoute(.album(id: cleanId, seed: seed))
+    }
+
+    public func openCustomAlbum(id: String) {
+        if let custom = customAlbums.first(where: { $0.id == id }),
+           custom.kind == .ximalaya,
+           let xmlyId = custom.ximalayaAlbumId {
+            let seed = try? Album(
+                rawId: xmlyId,
+                title: custom.title,
+                artist: custom.author,
+                intro: custom.intro,
+                coverUrl: custom.coverUrl,
+                total: custom.episodes.count
+            )
+            openAlbum(albumId: xmlyId, seed: seed)
+            return
+        }
+        pushRoute(.customAlbum(id: id))
+    }
+
+    public func refreshCustomAlbums() {
+        customAlbums = container.customAlbums()
+    }
+
+    public func importAlbumFromUrl(_ rawInput: String, customTitle: String? = nil) async throws -> CustomPodcastAlbum {
+        customAlbumImporting = true
+        defer { customAlbumImporting = false }
+        let client = (try? container.client(container.activeAccount)) ?? XmlyClient(http: container.http)
+        let imported = try await container.rssClient.importFromInput(
+            rawInput,
+            customTitle: customTitle,
+            xmlyClient: client
+        )
+        customAlbums = container.saveCustomAlbum(imported)
+        showToast("已添加到资料库：\(imported.title)")
+        return imported
+    }
+
+    public func refreshCustomAlbum(_ album: CustomPodcastAlbum) async {
+        guard customAlbumRefreshingId == nil else { return }
+        customAlbumRefreshingId = album.id
+        defer { customAlbumRefreshingId = nil }
+        do {
+            let client = (try? container.client(container.activeAccount)) ?? XmlyClient(http: container.http)
+            let updated = try await container.rssClient.refresh(album, xmlyClient: client)
+            customAlbums = container.saveCustomAlbum(updated)
+            showToast("已更新《\(updated.title)》（共 \(updated.episodes.count) 集）")
+        } catch {
+            showToast("更新失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func removeCustomAlbum(id: String) {
+        customAlbums = container.removeCustomAlbum(id: id)
+        showToast("已从资料库移除")
+    }
+
+    public func playCustomAlbum(_ album: CustomPodcastAlbum, startingAt track: Track, resumePositionMs: Int64 = 0) {
+        guard let idx = album.episodes.firstIndex(where: { $0.id == track.id }) else {
+            playSingle(track, resumePositionMs: resumePositionMs)
+            return
+        }
+        startTrack(track, resumePositionMs: resumePositionMs, queue: QueueSelection(album.episodes))
+        queueIndex = idx
     }
 
     public func openUser(uid: String) {
@@ -1176,9 +1442,9 @@ public final class MainViewModel: ObservableObject {
                     return
                 }
             } catch {}
-            // Fallback to searching albums by author name on Home
-            destination = .home
-            popToRoot(for: .home)
+            // Fallback to searching albums by author name in Search tab
+            destination = .search
+            popToRoot(for: .search)
             searchQuery = trimmedName
             performSearch(kind: "album")
         }
@@ -1188,7 +1454,8 @@ public final class MainViewModel: ObservableObject {
         switch destination {
         case .home: if !homePath.isEmpty { homePath.removeLast() }
         case .listening: if !listeningPath.isEmpty { listeningPath.removeLast() }
-        case .settings: if !settingsPath.isEmpty { settingsPath.removeLast() }
+        case .library: if !libraryPath.isEmpty { libraryPath.removeLast() }
+        case .search: if !searchPath.isEmpty { searchPath.removeLast() }
         }
     }
 
@@ -1337,6 +1604,9 @@ public final class MainViewModel: ObservableObject {
 
     public func toggleQueueLoopMode() {
         queueLoopMode = (queueLoopMode == .sequential) ? .repeatOne : .sequential
+        if queueLoopMode == .repeatOne {
+            invalidatePreload()
+        }
         showToast("已切换为\(queueLoopMode.label)")
     }
 
@@ -1351,7 +1621,7 @@ public final class MainViewModel: ObservableObject {
         guard !queueAll.isEmpty else { return }
         syncQueueRangeForIndex(queueIndex)
 
-        if !queueAlbumId.isEmpty && queueAlbumTotal <= queueAll.count {
+        if !queueAlbumId.isEmpty && !queueAlbumId.hasPrefix("rss:") && queueAlbumTotal <= queueAll.count {
             let aid = queueAlbumId
             Task { [weak self] in
                 await self?.refreshQueueAlbumMetadataIfNeeded(albumId: aid)
@@ -1533,6 +1803,18 @@ public final class MainViewModel: ObservableObject {
                             preferredProvider: AudioSourceProvider? = nil,
                             excludedProviders: Set<AudioSourceProvider> = []) {
         cancelPlaybackRequest()
+        let canReusePreload = (preferredProvider == nil && excludedProviders.isEmpty && resetRecovery)
+        let targetIsPreloaded = (prefetchedNext?.trackId == requested.id)
+            || (preloadingTrackId == requested.id)
+            || player.isPreloaded(mediaId: requested.id)
+        if !canReusePreload || !targetIsPreloaded {
+            invalidatePreload()
+        } else if preloadingTrackId != requested.id {
+            preloadTask?.cancel()
+            preloadTask = nil
+            preloadingTrackId = nil
+        }
+        preloadFailedTrackIds.removeAll()
         let seq = playSeq
         if resetRecovery { recoveryCount = 0 }
         if playingTrack?.id != requested.id || resetRecovery {
@@ -1546,7 +1828,7 @@ public final class MainViewModel: ObservableObject {
         playbackTask = Task {
             var track = requested
             var selection = queue
-            if locateAlbum {
+            if locateAlbum && !requested.isCustomStream {
                 let hint = requested.officialPosition ?? requested.orderNo ?? requested.episode ?? XmlyIdentifiers.episodeHint(requested.title)
                 if let client = try? container.client(container.activeAccount),
                    let page = try? await client.albumPageWith(albumId: requested.albumKey, trackId: requested.id, hintOrdinal: hint),
@@ -1556,12 +1838,19 @@ public final class MainViewModel: ObservableObject {
                 } else {
                     selection = QueueSelection(single: requested)
                 }
+            } else if locateAlbum && requested.isCustomStream {
+                if let custom = customAlbums.first(where: { $0.id == requested.albumKey }),
+                   !custom.episodes.isEmpty {
+                    selection = QueueSelection(custom.episodes)
+                } else {
+                    selection = QueueSelection(single: requested)
+                }
             }
             guard seq == playSeq else { return }
             do {
                 let localUrl = container.downloads.localFile(trackId: track.id)
                 var segment = officialSkipSegment?.albumId == track.albumKey ? officialSkipSegment : nil
-                if localUrl == nil, skipTrimEnabled, skipTrimMode == "smart", segment == nil,
+                if localUrl == nil, !track.isCustomStream, skipTrimEnabled, skipTrimMode == "smart", segment == nil,
                    !track.albumKey.isEmpty, let client = try? container.client(container.activeAccount) {
                     segment = try? await client.skipSegment(albumId: track.albumKey)
                     try Task.checkCancellation()
@@ -1579,13 +1868,33 @@ public final class MainViewModel: ObservableObject {
                     finalUrl = localUrl
                 } else {
                     let expectedTotal = max(selection?.total ?? 0, queueAlbumTotal)
-                    let resolved = try await resolveMultiSource(
-                        track: track,
-                        quality: qualitySetting,
-                        albumTotal: expectedTotal,
-                        preferredProvider: preferredProvider,
-                        excludedProviders: excludedProviders
-                    )
+                    let resolved: ResolvedAudio
+                    if canReusePreload, let cached = consumeValidPrefetched(for: track.id) {
+                        resolved = cached.resolved
+                    } else if canReusePreload, preloadingTrackId == track.id, let inflight = preloadTask {
+                        let awaited = await inflight.value
+                        guard seq == playSeq else { return }
+                        if let awaited, isPrefetchedValid(awaited, for: track.id) {
+                            if prefetchedNext?.trackId == track.id { prefetchedNext = nil }
+                            resolved = awaited.resolved
+                        } else {
+                            resolved = try await resolveMultiSource(
+                                track: track,
+                                quality: qualitySetting,
+                                albumTotal: expectedTotal,
+                                preferredProvider: preferredProvider,
+                                excludedProviders: excludedProviders
+                            )
+                        }
+                    } else {
+                        resolved = try await resolveMultiSource(
+                            track: track,
+                            quality: qualitySetting,
+                            albumTotal: expectedTotal,
+                            preferredProvider: preferredProvider,
+                            excludedProviders: excludedProviders
+                        )
+                    }
                     guard seq == playSeq else { return }
                     guard resolved.track.id == track.id, let url = URL(string: resolved.url) else {
                         throw XmlyError("invalid_media", "音频地址无效")
@@ -1667,7 +1976,11 @@ public final class MainViewModel: ObservableObject {
                 )
                 saveCurrentSession()
                 maybeFetchNextQueuePage()
-                if !isInBackground && danmakuEnabled { prefetchDanmaku(trackNumber: track.number) }
+                if !isInBackground && danmakuEnabled && !finalTrack.isCustomStream {
+                    prefetchDanmaku(trackNumber: track.number)
+                } else if finalTrack.isCustomStream {
+                    danmakuEntries = []
+                }
             } catch {
                 guard seq == playSeq else { return }
                 pendingTrackId = nil
@@ -1684,8 +1997,20 @@ public final class MainViewModel: ObservableObject {
         quality: String,
         albumTotal: Int,
         preferredProvider: AudioSourceProvider?,
-        excludedProviders: Set<AudioSourceProvider>
+        excludedProviders: Set<AudioSourceProvider>,
+        isPrefetch: Bool = false
     ) async throws -> ResolvedAudio {
+        if let directUrl = track.streamUrl, !directUrl.isEmpty {
+            return ResolvedAudio(
+                url: directUrl,
+                headers: ["User-Agent": XmlyUserAgent.mobileWeb],
+                requiresReward: false,
+                track: track,
+                actualQuality: "rss_audio",
+                accountIdentity: XmlyClient.anonymous,
+                provider: .rss
+            )
+        }
         let inCooldown = container.isAccountInCooldown(container.activeAccount)
         let routes = container.sourceRouter.planRoutes(
             strategy: sourceStrategy,
@@ -1712,7 +2037,8 @@ public final class MainViewModel: ObservableObject {
                         trackNumber: track.number,
                         quality: quality,
                         knownPaid: track.isPaid,
-                        fastFail: hasFallback
+                        fastFail: hasFallback || isPrefetch,
+                        allowPlaybackClaim: !isPrefetch
                     )
                     container.sourceRouter.health.recordSuccess(.ximalaya)
                     if primaryFailure != nil {
@@ -1781,7 +2107,7 @@ public final class MainViewModel: ObservableObject {
                     }
                 }
 
-            case .local:
+            case .rss, .local:
                 continue
             }
         }
@@ -1860,7 +2186,8 @@ public final class MainViewModel: ObservableObject {
         trackNumber: String,
         quality: String,
         knownPaid: Bool? = nil,
-        fastFail: Bool = false
+        fastFail: Bool = false,
+        allowPlaybackClaim: Bool = true
     ) async throws -> ResolvedAudio {
         let delays: [UInt64] = fastFail ? [0, 800_000_000] : [0, 1_000_000_000, 2_500_000_000]
         var lastError: Error?
@@ -1885,7 +2212,7 @@ public final class MainViewModel: ObservableObject {
                 let recoverableAuth = err.code == "insufficient_quota" ||
                     err.code == "preview_only" ||
                     err.code == "quota_rejected"
-                if !attemptedPlaybackClaim && recoverableAuth && autoClaim,
+                if allowPlaybackClaim && !attemptedPlaybackClaim && recoverableAuth && autoClaim,
                    let identity = container.activeAccount {
                     attemptedPlaybackClaim = true
                     do {
@@ -1920,7 +2247,7 @@ public final class MainViewModel: ObservableObject {
 
         // 优先尝试无感切换至另一可用播放源，实现播放中异常秒级容灾（计入 recoveryCount 杜绝双源异常死循环）
         let currentSource = playingSourceProvider
-        if currentSource != .local && sourceStrategy != .ximalayaOnly {
+        if currentSource != .local && currentSource != .rss && sourceStrategy != .ximalayaOnly {
             let alternate: AudioSourceProvider = (currentSource == .ximalaya) ? .tingyou : .ximalaya
             let canUseAlternate: Bool = {
                 guard !currentTrackFailedProviders.contains(alternate) else { return false }
@@ -1972,7 +2299,25 @@ public final class MainViewModel: ObservableObject {
     public func setSourceStrategy(_ strategy: PlaybackSourceStrategy) {
         sourceStrategy = strategy
         container.setSourceStrategy(strategy)
+        invalidatePreload()
         showToast("播放源策略：\(strategy.label)")
+    }
+
+    public func setPreloadNextEnabled(_ enabled: Bool) {
+        preloadNextEnabled = enabled
+        container.setPreloadNextEnabled(enabled)
+        if !enabled {
+            invalidatePreload()
+        } else {
+            maybePreloadNextTrack()
+        }
+    }
+
+    public func setForcePlaybackEnabled(_ enabled: Bool) {
+        forcePlaybackEnabled = enabled
+        container.setForcePlaybackEnabled(enabled)
+        player.setForcePlayback(enabled)
+        showToast(enabled ? "已开启强制防打断播放（混音持续播放）" : "已关闭强制播放（恢复常规锁屏独占播控）")
     }
 
     public func refreshSourceHealth() {
@@ -1983,12 +2328,181 @@ public final class MainViewModel: ObservableObject {
         container.sourceRouter.health.reset()
         container.sourceRouter.purgeCaches()
         container.clearAlbumMetadataCache()
+        invalidatePreload()
         refreshSourceHealth()
         showToast("已重置播放源健康状态与匹配缓存")
     }
 
+    // MARK: - Next-Episode Smart Preloader
+
+    private func invalidatePreload(keepResolvedCache: Bool = false) {
+        preloadTask?.cancel()
+        preloadTask = nil
+        preloadingTrackId = nil
+        player.clearPreloaded()
+        if !keepResolvedCache {
+            prefetchedNext = nil
+            preloadFailedTrackIds.removeAll()
+        }
+    }
+
+    private func nextTrackForPreload() -> Track? {
+        guard queueLoopMode != .repeatOne, !queueAll.isEmpty else { return nil }
+        let nextIdx = queueIndex + 1
+        guard queueAll.indices.contains(nextIdx) else { return nil }
+        return queueAll[nextIdx]
+    }
+
+    private func isPrefetchedValid(_ entry: PrefetchedTrack, for trackId: String, now: Date = Date()) -> Bool {
+        guard entry.trackId == trackId,
+              entry.strategy == sourceStrategy,
+              entry.quality == qualitySetting,
+              entry.accountIdentity == container.activeAccount else {
+            return false
+        }
+        return now.timeIntervalSince(entry.createdAt) < PlaybackPreloadPolicy.resolvedCacheTtlSeconds
+    }
+
+    private func consumeValidPrefetched(for trackId: String) -> PrefetchedTrack? {
+        guard let entry = prefetchedNext else { return nil }
+        prefetchedNext = nil
+        return isPrefetchedValid(entry, for: trackId) ? entry : nil
+    }
+
+    private func hasReadyNextTrackForInstantAdvance() -> Bool {
+        guard let next = nextTrackForPreload() else { return false }
+        if container.downloads.localFile(trackId: next.id) != nil { return true }
+        if let cached = prefetchedNext, isPrefetchedValid(cached, for: next.id) { return true }
+        return false
+    }
+
+    private func computePreloadIntroMs(for track: Track) -> Int64 {
+        guard skipTrimEnabled else { return 0 }
+        let introMs = effectiveIntroMs()
+        guard introMs > 0 else { return 0 }
+        let durMs = Int64(max(0, track.duration) * 1000)
+        return durMs > 0 ? min(introMs, max(0, durMs - 2_000)) : introMs
+    }
+
+    private func maybePreloadNextTrack() {
+        guard let next = nextTrackForPreload(),
+              let current = playingTrack,
+              next.id != current.id else { return }
+
+        let localUrl = container.downloads.localFile(trackId: next.id)
+        let nextIsLocal = (localUrl != nil)
+        let inCooldown = container.isAccountInCooldown(container.activeAccount)
+        let nextPrimaryRoute: AudioSourceProvider? = nextIsLocal
+            ? .local
+            : (next.isCustomStream
+                ? .rss
+                : container.sourceRouter.planRoutes(
+                    strategy: sourceStrategy,
+                    signedIn: signedIn,
+                    accountInCooldown: inCooldown,
+                    trackKnownPaid: next.isPaid
+                ).first)
+
+        let outroMs = skipTrimEnabled ? effectiveOutroMs() : 0
+        let decision = PlaybackPreloadPolicy.evaluate(
+            enabled: preloadNextEnabled,
+            isPlaying: progress.isPlaying,
+            isResolving: playbackResolving,
+            suspectedVoiceRiskControl: suspectedVoiceRiskControl,
+            repeatOne: queueLoopMode == .repeatOne,
+            sleepRemainingTracks: sleepRemainingTracks,
+            isInBackground: isInBackground,
+            positionMs: progress.positionMs,
+            durationMs: progress.durationMs,
+            outroSkipMs: outroMs,
+            nextIsLocal: nextIsLocal,
+            nextPrimaryRoute: nextPrimaryRoute,
+            nextKnownPaid: next.isPaid,
+            signedIn: signedIn,
+            accountInCooldown: inCooldown
+        )
+        guard decision == .resolveAndBuffer else { return }
+
+        let introMs = computePreloadIntroMs(for: next)
+
+        // 1. 本地已下载文件：直接预挂起到 AVQueuePlayer，零网络请求
+        if let localUrl {
+            if !player.isPreloaded(mediaId: next.id, url: localUrl) {
+                player.preload(url: localUrl, headers: [:], mediaId: next.id, startPositionMs: introMs)
+            }
+            return
+        }
+
+        // 2. 已预解析过且未过期：确保 AVPlayerItem 已处于轻量化预缓冲状态
+        if let cached = prefetchedNext, isPrefetchedValid(cached, for: next.id) {
+            if let url = URL(string: cached.resolved.url),
+               !player.isPreloaded(mediaId: next.id, url: url) {
+                player.preload(url: url, headers: cached.resolved.headers, mediaId: next.id, startPositionMs: introMs)
+            }
+            return
+        }
+
+        // 3. 避免重复请求正在解析或已静默失败的同一集
+        guard preloadingTrackId != next.id, !preloadFailedTrackIds.contains(next.id) else { return }
+
+        preloadTask?.cancel()
+        preloadingTrackId = next.id
+        let strategySnapshot = sourceStrategy
+        let qualitySnapshot = qualitySetting
+        let accountSnapshot = container.activeAccount
+        let albumTotalSnapshot = queueAlbumTotal
+
+        preloadTask = Task { [weak self] () -> PrefetchedTrack? in
+            guard let self else { return nil }
+            defer {
+                if self.preloadingTrackId == next.id {
+                    self.preloadingTrackId = nil
+                }
+            }
+            do {
+                let resolved = try await self.resolveMultiSource(
+                    track: next,
+                    quality: qualitySnapshot,
+                    albumTotal: albumTotalSnapshot,
+                    preferredProvider: nil,
+                    excludedProviders: [],
+                    isPrefetch: true
+                )
+                guard !Task.isCancelled,
+                      self.sourceStrategy == strategySnapshot,
+                      self.qualitySetting == qualitySnapshot,
+                      self.container.activeAccount == accountSnapshot,
+                      resolved.track.id == next.id,
+                      let url = URL(string: resolved.url) else {
+                    return nil
+                }
+                let entry = PrefetchedTrack(
+                    trackId: next.id,
+                    resolved: resolved,
+                    strategy: strategySnapshot,
+                    quality: qualitySnapshot,
+                    accountIdentity: accountSnapshot,
+                    createdAt: Date()
+                )
+                self.prefetchedNext = entry
+                if self.nextTrackForPreload()?.id == next.id && self.preloadNextEnabled {
+                    let freshIntroMs = self.computePreloadIntroMs(for: next)
+                    self.player.preload(url: url, headers: resolved.headers, mediaId: next.id, startPositionMs: freshIntroMs)
+                }
+                self.refreshSourceHealth()
+                return entry
+            } catch is CancellationError {
+                return nil
+            } catch {
+                self.preloadFailedTrackIds.insert(next.id)
+                self.refreshSourceHealth()
+                return nil
+            }
+        }
+    }
+
     public func switchCurrentTrackSource() {
-        guard let track = playingTrack, playingSourceProvider != .local else { return }
+        guard let track = playingTrack, playingSourceProvider != .local, playingSourceProvider != .rss else { return }
         let target: AudioSourceProvider = (playingSourceProvider == .tingyou) ? .ximalaya : .tingyou
         let currentPos = progress.positionMs
         showToast("正在切换至\(target.displayName)…")
@@ -2073,6 +2587,15 @@ public final class MainViewModel: ObservableObject {
         let seqAtEnd = playSeq
         finishingTrackId = finishedTrackId
         player.beginBackgroundTransition()
+
+        // 若下一集已预加载（或已离线下载），直接零等待秒切，同时在后台异步完成上一集听时上报
+        if !repeatCurrent && hasReadyNextTrackForInstantAdvance() {
+            flushVipListeningDebit(minSeconds: 15)
+            finishingTrackId = nil
+            moveInQueue(by: 1, automatic: true)
+            return
+        }
+
         Task { [weak self] in
             guard let self else { return }
             defer {
@@ -2120,6 +2643,7 @@ public final class MainViewModel: ObservableObject {
 
     private func resetPlayback() {
         cancelPlaybackRequest()
+        invalidatePreload()
         clearSleepTimer()
         resetQueueTasks()
         player.stop()
@@ -2232,6 +2756,7 @@ public final class MainViewModel: ObservableObject {
     public func setQuality(_ quality: String) {
         qualitySetting = quality
         container.setPlaybackQuality(quality)
+        invalidatePreload()
         showToast("已切换音质：\(Formatters.quality(quality))")
     }
 
@@ -2247,6 +2772,7 @@ public final class MainViewModel: ObservableObject {
         if let outro { outroSkipSeconds = max(0, min(AppContainer.maxSkipSeconds, outro)) }
         if let mode { skipTrimMode = (mode == "manual") ? "manual" : "smart" }
         container.setSkipTrim(enabled: skipTrimEnabled, intro: introSkipSeconds, outro: outroSkipSeconds, mode: skipTrimMode)
+        invalidatePreload(keepResolvedCache: true)
     }
 
     private func effectiveIntroMs() -> Int64 {
@@ -2282,6 +2808,7 @@ public final class MainViewModel: ObservableObject {
         sleepSelectedMinutes = 0
         progress.sleepRemainingSeconds = 0
         sleepRemainingTracks = count
+        if count == 1 { invalidatePreload() }
         showToast(count == 1 ? "播完当前声音后暂停" : "播完 \(count) 集声音后暂停")
     }
 
@@ -2324,9 +2851,11 @@ public final class MainViewModel: ObservableObject {
         _ = container.rememberPosition(track: track, positionSeconds: sec)
         refreshLocalPositions()
 
-        // 备用源播放中或喜马拉雅账号处于风控冷却时，仅保存本地断点，不上报喜马拉雅云端历史（防止无扣时云历史加重风控）
+        // 备用源/RSS播放中或喜马拉雅账号处于风控冷却时，仅保存本地断点，不上报喜马拉雅云端历史
         guard signedIn,
+              !track.isCustomStream,
               playingSourceProvider != .tingyou,
+              playingSourceProvider != .rss,
               !container.isAccountInCooldown(container.activeAccount),
               !track.albumKey.isEmpty else { return }
         let startMs = trackStartedAtMs > 0 ? trackStartedAtMs : ServerClock.shared.now()
@@ -2385,6 +2914,10 @@ public final class MainViewModel: ObservableObject {
 
     public func openComments() {
         guard let track = playingTrack else { return }
+        if track.isCustomStream {
+            showToast("自定义 URL / RSS 节目暂无社区评论")
+            return
+        }
         commentsOpen = true
         if commentsTrackNumber != track.number || comments.isEmpty {
             commentsTrackNumber = track.number
@@ -2643,10 +3176,6 @@ public final class MainViewModel: ObservableObject {
 
     public func saveCurrentBookmark() {
         guard let track = playingTrack else { return }
-        if !signedIn {
-            showToast("登录后可保存书签")
-            return
-        }
         let pos = progress.positionMs
         bookmarks = container.addBookmark(track: track, positionMs: pos)
         showToast("已保存书签：\(Formatters.durationMs(pos))")
@@ -2721,6 +3250,7 @@ public final class MainViewModel: ObservableObject {
         do {
             try container.switchAccount(identity: identity)
             container.sourceRouter.health.recordSuccess(.ximalaya)
+            invalidatePreload()
             refreshSourceHealth()
             updates = []
             subscriptions = []
@@ -2763,6 +3293,7 @@ public final class MainViewModel: ObservableObject {
             playingRewardAccountIdentity = nil
         }
         container.removeAccount(identity: identity)
+        invalidatePreload()
         refreshAccounts()
         if !signedIn {
             updates = []
@@ -2780,6 +3311,7 @@ public final class MainViewModel: ObservableObject {
         playingRequiresReward = false
         playingRewardAccountIdentity = nil
         container.signOut(identity: container.activeAccount)
+        invalidatePreload()
         refreshAccounts()
         updates = []
         subscriptions = []

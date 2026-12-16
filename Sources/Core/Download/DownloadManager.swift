@@ -55,31 +55,14 @@ public struct DownloadTaskItem: Identifiable, Equatable {
             "total": total,
             "state": state.rawValue,
             "error": error ?? NSNull(),
-            "track": [
-                "number": track.number,
-                "title": track.title,
-                "artist": track.artist,
-                "album": track.album,
-                "album_id": track.albumKey,
-                "duration": track.duration,
-                "cover_url": track.coverUrl ?? NSNull(),
-            ] as [String: Any],
+            "track": track.toStateDictionary(),
         ]
     }
 
     public static func fromDictionary(_ value: [String: Any]) -> DownloadTaskItem? {
         guard let path = value["path"] as? String, !path.isEmpty,
               let trackDict = value["track"] as? [String: Any],
-              let number = trackDict["number"] as? String, !number.isEmpty,
-              let track = try? Track(
-                rawId: number,
-                title: (trackDict["title"] as? String) ?? "",
-                artist: (trackDict["artist"] as? String) ?? "",
-                album: (trackDict["album"] as? String) ?? "",
-                albumId: (trackDict["album_id"] as? String) ?? "",
-                duration: (trackDict["duration"] as? NSNumber)?.doubleValue ?? 0,
-                coverUrl: (trackDict["cover_url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-              ) else { return nil }
+              let track = Track.fromStateDictionary(trackDict) else { return nil }
 
         let rawState = (value["state"] as? String) ?? "QUEUED"
         let parsedState = DownloadState(rawValue: rawState) ?? .queued

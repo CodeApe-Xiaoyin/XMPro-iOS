@@ -20,6 +20,7 @@ public enum Formatters {
         case "mp3_64": return "MP3 64k"
         case "mp3_32": return "MP3 32k"
         case "tingyou_aac": return "听友源 · AAC"
+        case "rss_audio": return "RSS · 直链"
         default: return type.isEmpty ? "自动" : type
         }
     }
@@ -90,6 +91,30 @@ public enum Formatters {
         formatterLock.lock()
         defer { formatterLock.unlock() }
         return dayHeaderFormatter.string(from: date)
+    }
+
+    public static func shortDate(_ ms: Int64) -> String {
+        guard ms > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "今天" }
+        if cal.isDateInYesterday(date) { return "昨天" }
+        let comps = cal.dateComponents([.month, .day], from: date)
+        return "\(comps.month ?? 1)月\(comps.day ?? 1)日"
+    }
+
+    public static func remainingMinutesLabel(positionMs: Int64, durationMs: Int64) -> String {
+        let remSec = max(0, Int((max(0, durationMs - positionMs)) / 1000))
+        if remSec < 60 {
+            return remSec > 0 ? "剩 \(remSec) 秒" : "继续播放"
+        }
+        let mins = max(1, (remSec + 30) / 60)
+        if mins >= 60 {
+            let h = mins / 60
+            let m = mins % 60
+            return m > 0 ? "\(h)小时\(m)分" : "\(h)小时"
+        }
+        return "\(mins)分钟"
     }
 
     public static func tiers(total: Int, step: Int = 100) -> [(start: Int, end: Int)] {

@@ -7,15 +7,16 @@ public struct ThemePreset: Identifiable, Equatable {
 
     public var color: Color { Color(argb: argb) }
 
-    public static let defaultArgb: UInt32 = 0xFFE57373
+    /// Apple 播客标志性电光紫 (#8C2CF8)
+    public static let defaultArgb: UInt32 = 0xFF8C2CF8
     public static let presets: [ThemePreset] = [
-        ThemePreset(name: "珊瑚", argb: 0xFFE57373),
-        ThemePreset(name: "樱粉", argb: 0xFFF06292),
-        ThemePreset(name: "琥珀", argb: 0xFFFB8C00),
-        ThemePreset(name: "森绿", argb: 0xFF43A047),
-        ThemePreset(name: "青瓷", argb: 0xFF26A69A),
-        ThemePreset(name: "静谧蓝", argb: 0xFF42A5F5),
-        ThemePreset(name: "紫罗兰", argb: 0xFF9575CD),
+        ThemePreset(name: "播客紫", argb: 0xFF8C2CF8),
+        ThemePreset(name: "星云靛", argb: 0xFF5E5CE6),
+        ThemePreset(name: "经典蓝", argb: 0xFF0A84FF),
+        ThemePreset(name: "翠影绿", argb: 0xFF30B050),
+        ThemePreset(name: "绯红粉", argb: 0xFFFF2D55),
+        ThemePreset(name: "暖琥珀", argb: 0xFFFF9500),
+        ThemePreset(name: "青瓷蓝", argb: 0xFF32ADE6),
     ]
 }
 
@@ -59,56 +60,41 @@ public struct AppPalette: Equatable {
     }
 
     public static func make(seedArgb: UInt32, dark: Bool, oled: Bool) -> AppPalette {
+        let isPodcastPurple = (seedArgb == ThemePreset.defaultArgb)
         let (h, rawS, _) = Self.rgbToHsl(argb: seedArgb)
-        let s = max(0.28, min(0.92, rawS))
+        let s = max(0.38, min(0.95, rawS))
         func tone(_ l: Double, _ chroma: Double? = nil) -> Color {
             Self.hsl(h: h, s: chroma ?? s, l: l)
         }
+
         if dark {
-            let primary = tone(0.66, max(0.45, min(0.82, s * 0.92)))
-            let primaryDeep = tone(0.50, max(0.48, min(0.86, s * 0.96)))
-            let onPrimary = Color.white
-            let primaryContainer = tone(0.28, max(0.22, min(0.52, s * 0.60)))
-            let onPrimaryContainer = tone(0.92, 0.30)
-            if oled {
-                return AppPalette(
-                    seedArgb: seedArgb,
-                    isDark: true,
-                    isOled: true,
-                    primary: primary,
-                    primaryDeep: primaryDeep,
-                    onPrimary: onPrimary,
-                    primaryContainer: primaryContainer,
-                    onPrimaryContainer: onPrimaryContainer,
-                    background: .black,
-                    surface: .black,
-                    card: Color(argb: 0xFF111112),
-                    cardHigh: Color(argb: 0xFF1C1C1E),
-                    textPrimary: Color(argb: 0xFFF5F5F7),
-                    textSecondary: Color(argb: 0xFF98989F),
-                    outline: Color(argb: 0xFF2C2C2E)
-                )
-            }
+            let primary = isPodcastPurple ? Color(argb: 0xFFB066FF) : tone(0.66, max(0.50, min(0.88, s * 0.94)))
+            let primaryDeep = isPodcastPurple ? Color(argb: 0xFF8C2CF8) : tone(0.50, max(0.52, min(0.92, s)))
+            let primaryContainer = isPodcastPurple ? Color(argb: 0xFF2B1B42) : tone(0.24, max(0.26, min(0.55, s * 0.62)))
+            let onPrimaryContainer = isPodcastPurple ? Color(argb: 0xFFD9B8FF) : tone(0.90, 0.42)
             return AppPalette(
                 seedArgb: seedArgb,
                 isDark: true,
-                isOled: false,
+                isOled: oled,
                 primary: primary,
                 primaryDeep: primaryDeep,
-                onPrimary: onPrimary,
+                onPrimary: .white,
                 primaryContainer: primaryContainer,
                 onPrimaryContainer: onPrimaryContainer,
-                background: Color(argb: 0xFF0C0C0E),
-                surface: Color(argb: 0xFF0C0C0E),
-                card: Color(argb: 0xFF17171A),
-                cardHigh: Color(argb: 0xFF222226),
-                textPrimary: Color(argb: 0xFFF5F5F7),
-                textSecondary: Color(argb: 0xFF9A9AA2),
-                outline: Color(argb: 0xFF2E2E34)
+                background: .black,
+                surface: .black,
+                card: oled ? Color(argb: 0xFF141416) : Color(argb: 0xFF1C1C1E),
+                cardHigh: oled ? Color(argb: 0xFF1F1F23) : Color(argb: 0xFF2C2C2E),
+                textPrimary: .white,
+                textSecondary: Color(argb: 0xFF8E8E93),
+                outline: Color(argb: 0xFF38383A)
             )
         } else {
-            let primary = tone(0.54, max(0.48, min(0.84, s * 0.95)))
-            let primaryDeep = tone(0.42, max(0.52, min(0.88, s)))
+            // Apple 播客浅色模式：纯白画布 + 电光紫点缀 + 极简中性灰控件
+            let primary = isPodcastPurple ? Color(argb: 0xFF8C2CF8) : tone(0.52, max(0.54, min(0.92, s)))
+            let primaryDeep = isPodcastPurple ? Color(argb: 0xFF7018DB) : tone(0.42, max(0.56, min(0.94, s)))
+            let primaryContainer = isPodcastPurple ? Color(argb: 0xFFF2E9FE) : tone(0.94, max(0.26, min(0.56, s * 0.60)))
+            let onPrimaryContainer = isPodcastPurple ? Color(argb: 0xFF7018DB) : tone(0.36, 0.65)
             return AppPalette(
                 seedArgb: seedArgb,
                 isDark: false,
@@ -116,15 +102,15 @@ public struct AppPalette: Equatable {
                 primary: primary,
                 primaryDeep: primaryDeep,
                 onPrimary: .white,
-                primaryContainer: tone(0.93, max(0.22, min(0.50, s * 0.55))),
-                onPrimaryContainer: tone(0.32, 0.55),
-                background: Color(argb: 0xFFF7F7F9),
-                surface: Color(argb: 0xFFF7F7F9),
+                primaryContainer: primaryContainer,
+                onPrimaryContainer: onPrimaryContainer,
+                background: .white,
+                surface: .white,
                 card: .white,
-                cardHigh: Color(argb: 0xFFEFEFF3),
-                textPrimary: Color(argb: 0xFF16161A),
-                textSecondary: Color(argb: 0xFF6E6E78),
-                outline: Color(argb: 0xFFE2E2E8)
+                cardHigh: Color(argb: 0xFFF2F2F7),
+                textPrimary: .black,
+                textSecondary: Color(argb: 0xFF8E8E93),
+                outline: Color(argb: 0xFFE5E5EA)
             )
         }
     }
@@ -184,7 +170,7 @@ public extension Color {
     }
 }
 
-// MARK: - Progressive Glass & Interactive Button Styles (Kumone-inspired)
+// MARK: - Progressive Liquid Glass & Shared Apple Podcasts Controls
 
 public extension View {
     /// Progressive Liquid Glass on iOS 26+, falling back to system material on iOS 16–25.
@@ -219,6 +205,38 @@ public extension View {
     }
 }
 
+/// Apple 播客风格右上角圆形账户头像按钮（点击打开「我的」账户与设置页）。
+public struct PodcastsAccountAvatarButton: View {
+    @ObservedObject var vm: MainViewModel
+    @Environment(\.palette) private var palette
+
+    public init(vm: MainViewModel) {
+        self.vm = vm
+    }
+
+    public var body: some View {
+        Button {
+            vm.accountSheetOpen = true
+        } label: {
+            Group {
+                if let avatar = vm.currentAccount?.avatarUrl, !avatar.isEmpty {
+                    CoverImage(urlString: avatar, size: 38, cornerRadius: 19)
+                        .clipShape(Circle())
+                } else {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 38, height: 38)
+                        .compatGlass(interactive: true, in: Circle())
+                }
+            }
+            .shadow(color: .black.opacity(palette.isDark ? 0.28 : 0.06), radius: 6, y: 2)
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.92))
+        .accessibilityLabel("我的")
+    }
+}
+
 public struct PressableButtonStyle: ButtonStyle {
     public var scale: CGFloat
     public init(scale: CGFloat = 0.96) {
@@ -243,9 +261,9 @@ public struct PlayerClearanceSpacer: View {
     public var body: some View {
         let height: CGFloat = {
             if #available(iOS 26.0, *) {
-                return hasMiniPlayer ? 80 : 28
+                return hasMiniPlayer ? 88 : 32
             } else {
-                return hasMiniPlayer ? 148 : 88
+                return hasMiniPlayer ? 152 : 92
             }
         }()
         Color.clear.frame(height: height)

@@ -21,19 +21,8 @@ public struct Bookmark: Identifiable, Equatable {
     }
 
     public static func fromDictionary(_ value: [String: Any]) -> Bookmark? {
-        guard let raw = value["track"] as? [String: Any] else { return nil }
-        let rawIdStr = "\(raw["id"] ?? raw["number"] ?? "")"
-        let cleanId = rawIdStr.split(separator: ":").last.map(String.init) ?? rawIdStr
-        guard !cleanId.isEmpty,
-              let track = try? Track(
-                rawId: cleanId,
-                title: (raw["title"] as? String) ?? "",
-                artist: (raw["artist"] as? String) ?? "",
-                album: (raw["album"] as? String) ?? "",
-                albumId: (raw["album_id"] as? String) ?? "",
-                duration: (raw["duration"] as? NSNumber)?.doubleValue ?? 0,
-                coverUrl: (raw["cover_url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-              ) else { return nil }
+        guard let raw = value["track"] as? [String: Any],
+              let track = Track.fromStateDictionary(raw) else { return nil }
         return Bookmark(
             track: track,
             positionMs: (value["position"] as? NSNumber)?.int64Value ?? 0,
@@ -104,6 +93,7 @@ public struct PlaySession: Equatable {
 
     private static func trackToDict(_ track: Track) -> [String: Any] {
         var d: [String: Any] = [
+            "id": track.id,
             "number": track.number,
             "title": track.title,
             "artist": track.artist,
@@ -117,25 +107,12 @@ public struct PlaySession: Equatable {
         d["is_paid"] = track.isPaid ?? NSNull()
         d["is_authorized"] = track.isAuthorized ?? NSNull()
         d["cover_url"] = track.coverUrl ?? NSNull()
+        if let streamUrl = track.streamUrl { d["stream_url"] = streamUrl }
         return d
     }
 
     private static func trackFromDict(_ value: [String: Any]) -> Track? {
-        guard let number = value["number"] as? String, !number.isEmpty else { return nil }
-        return try? Track(
-            rawId: number,
-            title: (value["title"] as? String) ?? "",
-            artist: (value["artist"] as? String) ?? "",
-            album: (value["album"] as? String) ?? "",
-            albumId: (value["album_id"] as? String) ?? "",
-            duration: (value["duration"] as? NSNumber)?.doubleValue ?? 0,
-            orderNo: (value["order_no"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil },
-            episode: (value["episode"] as? NSNumber).flatMap { $0.intValue >= 0 ? $0.intValue : nil },
-            officialPosition: (value["official_position"] as? NSNumber).flatMap { $0.intValue > 0 ? $0.intValue : nil },
-            isPaid: value["is_paid"] as? Bool,
-            isAuthorized: value["is_authorized"] as? Bool,
-            coverUrl: (value["cover_url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        )
+        Track.fromStateDictionary(value)
     }
 }
 

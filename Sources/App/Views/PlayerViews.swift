@@ -1,7 +1,8 @@
+import AVKit
 import SwiftUI
 import UIKit
 
-// MARK: - Dual-Mode Mini Player Bar (iOS 26 Native Accessory / iOS 16–25 Floating Glass)
+// MARK: - Dual-Mode Mini Player Bar (Apple Podcasts Style)
 
 public enum MiniPlayerStyle {
     case nativeAccessory
@@ -55,12 +56,12 @@ private struct NativeAccessoryMiniPlayer: View {
     }
 
     var body: some View {
-        HStack(spacing: isInline ? 8 : 10) {
-            CoverImage(urlString: track.coverUrl, size: isInline ? 28 : 38, cornerRadius: isInline ? 6 : 8)
+        HStack(spacing: isInline ? 8 : 11) {
+            CoverImage(urlString: track.coverUrl, size: isInline ? 28 : 40, cornerRadius: isInline ? 6 : 8)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(track.title)
-                    .font(isInline ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
+                    .font(isInline ? .caption.weight(.semibold) : .system(size: 14.5, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
 
@@ -78,7 +79,7 @@ private struct NativeAccessoryMiniPlayer: View {
             if vm.playbackResolving {
                 ProgressView()
                     .scaleEffect(isInline ? 0.78 : 0.88)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 32, height: 32)
             } else {
                 MiniPlayerToggleButton(progress: vm.progress, compact: isInline) {
                     vm.togglePlayback()
@@ -87,14 +88,15 @@ private struct NativeAccessoryMiniPlayer: View {
 
             if !isInline {
                 Button {
-                    vm.nextTrack()
+                    vm.skipBy(deltaMs: 30_000)
                 } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary.opacity(0.82))
-                        .frame(width: 30, height: 30)
+                    Image(systemName: "goforward.30")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 32, height: 32)
                 }
                 .buttonStyle(PressableButtonStyle(scale: 0.90))
+                .accessibilityLabel("快进 30 秒")
             }
         }
         .padding(.horizontal, isInline ? 10 : 14)
@@ -124,13 +126,13 @@ private struct LegacyGlassMiniPlayer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 11) {
                 CoverImage(urlString: track.coverUrl, size: 42, cornerRadius: 9)
                     .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                     MiniPlayerSubtitle(
@@ -152,16 +154,15 @@ private struct LegacyGlassMiniPlayer: View {
                 }
 
                 Button {
-                    withAnimation(AppAnimation.snappy) {
-                        vm.stopPlayback()
-                    }
+                    vm.skipBy(deltaMs: 30_000)
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 28, height: 28)
+                    Image(systemName: "goforward.30")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 32, height: 32)
                 }
                 .buttonStyle(PressableButtonStyle(scale: 0.88))
+                .accessibilityLabel("快进 30 秒")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -228,10 +229,17 @@ private struct MiniPlayerSubtitle: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        let prefix = album.isEmpty ? "喜马拉雅" : album
-        let state = resolving ? "缓冲中…" : (progress.isPlaying ? "正在播放" : "已暂停")
-        Text("\(prefix) · \(state)")
-            .font(.caption2)
+        let text: String = {
+            if resolving { return "正在缓冲…" }
+            if progress.durationMs > 0 && progress.positionMs < progress.durationMs {
+                let rem = Formatters.remainingMinutesLabel(positionMs: progress.positionMs, durationMs: progress.durationMs)
+                return album.isEmpty ? "还剩 \(rem)" : "\(album) · \(rem)"
+            }
+            let prefix = album.isEmpty ? "播客声音" : album
+            return progress.isPlaying ? prefix : "\(prefix) · 已暂停"
+        }()
+        Text(text)
+            .font(.caption)
             .foregroundStyle(palette.textSecondary)
             .lineLimit(1)
     }
@@ -246,15 +254,16 @@ private struct MiniPlayerToggleButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: progress.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: compact ? 15 : 18, weight: .semibold))
+                .font(.system(size: compact ? 16 : 20, weight: .bold))
                 .foregroundStyle(palette.textPrimary)
                 .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
         }
         .buttonStyle(PressableButtonStyle(scale: 0.88))
+        .accessibilityLabel(progress.isPlaying ? "暂停" : "播放")
     }
 }
 
-// MARK: - Full Screen Player Sheet (Ximalaya-Aligned Layout + Artwork-Ambient Backdrop)
+// MARK: - Full Screen Player Sheet (Apple Podcasts 1:1 Layout + Ambient Blurred Artwork Backdrop)
 
 public struct PlayerFullSheet: View {
     @ObservedObject var vm: MainViewModel
@@ -278,6 +287,18 @@ public struct PlayerFullSheet: View {
         return vm.subscribedAlbumIds.contains(aid)
     }
 
+    private var currentSourceBadge: String {
+        switch vm.playingSourceProvider {
+        case .tingyou: return "听友源"
+        case .rss: return "RSS · 直链"
+        case .local: return "本地离线"
+        case .ximalaya:
+            return vm.playingQuality.isEmpty
+                ? Formatters.quality(vm.qualitySetting)
+                : Formatters.quality(vm.playingQuality)
+        }
+    }
+
     public var body: some View {
         ZStack {
             ambientBackground.ignoresSafeArea()
@@ -285,17 +306,26 @@ public struct PlayerFullSheet: View {
             GeometryReader { geo in
                 let safeWidth = max(168, geo.size.width)
                 let safeHeight = max(240, geo.size.height)
-                let artSize = max(120, min(safeWidth - 48, max(210, safeHeight * 0.42), 356))
+                let artSize = max(160, min(safeWidth - 56, max(210, safeHeight * 0.40), 344))
 
                 VStack(spacing: 0) {
-                    // Subtle pull-down indicator
-                    Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.28))
-                        .frame(width: 36, height: 4)
-                        .padding(.top, 8)
-                        .padding(.bottom, 4)
-
-                    topBar
+                    // Apple Podcasts minimalist top grabber (tap or swipe down to close)
+                    Button {
+                        withAnimation(AppAnimation.snappy) {
+                            vm.playerOpen = false
+                        }
+                    } label: {
+                        VStack {
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.36))
+                                .frame(width: 38, height: 5)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 30)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("收起播放器")
 
                     Spacer(minLength: 10)
 
@@ -317,34 +347,45 @@ public struct PlayerFullSheet: View {
                         }
                     )
 
-                    Spacer(minLength: 18)
+                    Spacer(minLength: 20)
 
                     VStack(spacing: 0) {
                         trackMetaSection
 
-                        Spacer(minLength: 20)
-                            .frame(maxHeight: 36)
+                        Spacer(minLength: 18)
+                            .frame(maxHeight: 28)
 
-                        upperActionRow
+                        ApplePodcastsProgressRow(
+                            progress: vm.progress,
+                            badgeText: currentSourceBadge,
+                            onTapBadge: { showEffectSheet = true },
+                            onSeek: { targetMs in
+                                vm.seekTo(positionMs: targetMs)
+                            }
+                        )
+
+                        Spacer(minLength: 22)
+                            .frame(maxHeight: 34)
+
+                        mainTransportRow
+
+                        Spacer(minLength: 24)
+                            .frame(maxHeight: 38)
+
+                        ApplePodcastsVolumeRow(
+                            volume: Binding(
+                                get: { Double(vm.playVolume) },
+                                set: { vm.setVolume(Float($0)) }
+                            )
+                        )
 
                         Spacer(minLength: 18)
                             .frame(maxHeight: 28)
 
-                        XimalayaProgressRow(progress: vm.progress) { targetMs in
-                            vm.seekTo(positionMs: targetMs)
-                        } onSkipBackward: {
-                            vm.skipBy(deltaMs: -15_000)
-                        } onSkipForward: {
-                            vm.skipBy(deltaMs: 30_000)
-                        }
-
-                        Spacer(minLength: 18)
-                            .frame(maxHeight: 30)
-
-                        bottomTransportRow
+                        bottomUtilityRow
                     }
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, max(14, geo.safeAreaInsets.bottom > 0 ? 10 : 20))
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, max(12, geo.safeAreaInsets.bottom > 0 ? 8 : 18))
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
@@ -353,7 +394,7 @@ public struct PlayerFullSheet: View {
             if let toast = vm.toastMessage {
                 VStack {
                     ToastBanner(message: toast)
-                        .padding(.top, 56)
+                        .padding(.top, 52)
                     Spacer()
                 }
                 .allowsHitTesting(false)
@@ -432,14 +473,14 @@ public struct PlayerFullSheet: View {
     private var dismissSwipeGesture: some Gesture {
         DragGesture(minimumDistance: 24, coordinateSpace: .global)
             .onChanged { value in
-                guard value.startLocation.y < 360,
+                guard value.startLocation.y < 380,
                       value.translation.height > 12,
                       value.translation.height > abs(value.translation.width) * 1.4 else { return }
                 dragOffsetY = value.translation.height * 0.65
             }
             .onEnded { value in
                 guard dragOffsetY > 0 else { return }
-                if value.translation.height > 120 || value.predictedEndTranslation.height > 260 {
+                if value.translation.height > 110 || value.predictedEndTranslation.height > 240 {
                     withAnimation(AppAnimation.snappy) {
                         dragOffsetY = 0
                         vm.playerOpen = false
@@ -452,6 +493,8 @@ public struct PlayerFullSheet: View {
             }
     }
 
+    // MARK: - Ambient Backdrop
+
     private var ambientBackground: some View {
         Group {
             if palette.isDark && palette.isOled {
@@ -460,269 +503,296 @@ public struct PlayerFullSheet: View {
                 ZStack {
                     LinearGradient(
                         colors: [
-                            artworkColors.primary,
-                            artworkColors.secondary,
-                            Color(white: 0.06),
+                            artworkColors.primary.opacity(0.95),
+                            artworkColors.secondary.opacity(0.90),
+                            Color(white: 0.08),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                     RadialGradient(
                         colors: [
-                            artworkColors.primary.opacity(0.48),
+                            artworkColors.primary.opacity(0.55),
                             Color.clear,
                         ],
-                        center: UnitPoint(x: 0.5, y: 0.22),
-                        startRadius: 20,
-                        endRadius: 340
+                        center: UnitPoint(x: 0.5, y: 0.25),
+                        startRadius: 24,
+                        endRadius: 360
                     )
-                    Color.black.opacity(0.22)
+                    Color.black.opacity(0.24)
                 }
                 .animation(.easeInOut(duration: 0.8), value: artworkColors)
             }
         }
     }
 
-    private var topBar: some View {
-        HStack {
-            Button {
-                vm.playerOpen = false
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.86))
-                    .frame(width: 40, height: 40)
-            }
-            .buttonStyle(PressableButtonStyle(scale: 0.90))
+    // MARK: - Left-Aligned Track Meta + Right "..." Circle Menu
 
-            Spacer()
+    private var trackMetaSection: some View {
+        let track = vm.playingTrack
+        let episodeHint: String = {
+            if let ep = track?.officialPosition ?? track?.orderNo ?? track?.episode {
+                return "第 \(ep) 集"
+            }
+            return currentSourceBadge
+        }()
+
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(episodeHint)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.60))
+
+                    if vm.forcePlaybackEnabled {
+                        Text("防打断")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.white.opacity(0.20)))
+                    }
+                }
+
+                MarqueeText(
+                    text: track?.title ?? "未在播放",
+                    font: UIFont.systemFont(ofSize: 20, weight: .bold),
+                    color: UIColor.white
+                )
+                .frame(height: 26)
+
+                if let track {
+                    HStack(spacing: 6) {
+                        Button {
+                            if !track.albumKey.isEmpty {
+                                let seed = try? Album(
+                                    rawId: track.albumKey,
+                                    title: track.album,
+                                    artist: track.artist,
+                                    artistUid: track.artistUid,
+                                    coverUrl: track.coverUrl
+                                )
+                                vm.playerOpen = false
+                                vm.openAlbum(albumId: track.albumKey, seed: seed)
+                            }
+                        } label: {
+                            Text(track.album.isEmpty ? "播客声音" : track.album)
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundStyle(Color.white.opacity(0.74))
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+
+                        if !track.artist.isEmpty && !track.isCustomStream {
+                            Text("·")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.45))
+
+                            Button {
+                                vm.playerOpen = false
+                                vm.openAuthor(uid: track.artistUid, name: track.artist)
+                            } label: {
+                                Text(track.artist)
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(Color.white.opacity(0.84))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            moreActionsMenu
+        }
+    }
+
+    private var moreActionsMenu: some View {
+        let track = vm.playingTrack
+        let dl = track.flatMap { vm.downloadTask(for: $0.id) }
+
+        return Menu {
+            // 强制持续播放快捷开关
+            Button {
+                vm.setForcePlaybackEnabled(!vm.forcePlaybackEnabled)
+                vm.showToast(vm.forcePlaybackEnabled ? "已开启强制防打断播放" : "已关闭强制防打断播放")
+            } label: {
+                Label(
+                    vm.forcePlaybackEnabled ? "关闭强制防打断播放" : "开启强制防打断播放",
+                    systemImage: vm.forcePlaybackEnabled ? "speaker.badge.exclamationmark.fill" : "speaker.badge.exclamationmark"
+                )
+            }
+
+            Divider()
+
+            if let track {
+                if !track.isCustomStream {
+                    Button {
+                        vm.toggleFavorite(track)
+                    } label: {
+                        Label(
+                            vm.isPlayingTrackFavorited ? "取消喜欢" : "喜欢此声音",
+                            systemImage: vm.isPlayingTrackFavorited ? "heart.slash" : "heart"
+                        )
+                    }
+                }
+
+                if !track.albumKey.isEmpty && !track.isCustomStream {
+                    Button {
+                        vm.setSubscribed(albumId: track.albumKey, subscribed: !isSubscribedCurrentAlbum)
+                    } label: {
+                        Label(
+                            isSubscribedCurrentAlbum ? "取消订阅专辑" : "订阅专辑",
+                            systemImage: isSubscribedCurrentAlbum ? "checkmark.circle.fill" : "plus.circle"
+                        )
+                    }
+                }
+
+                Button {
+                    vm.saveCurrentBookmark()
+                } label: {
+                    Label("添加声音书签", systemImage: "bookmark")
+                }
+
+                Button {
+                    if let dl, dl.state == .failed {
+                        vm.container.downloads.retry(id: dl.id)
+                    } else if dl == nil {
+                        if track.isCustomStream {
+                            vm.downloadTracks([track], quality: "rss_audio")
+                        } else {
+                            showDownloadQualitySheet = true
+                        }
+                    }
+                } label: {
+                    let dlLabel = dl?.state == .done ? "已离线下载" : (dl?.state == .running ? "正在下载…" : "离线下载本集")
+                    Label(dlLabel, systemImage: dl?.state == .done ? "checkmark.circle.fill" : "arrow.down.circle")
+                }
+                .disabled(dl != nil && dl?.state != .failed)
+            }
+
+            Divider()
 
             Button {
                 showEffectSheet = true
             } label: {
-                let qText: String = {
-                    if vm.playingSourceProvider == .tingyou {
-                        return "听友源"
-                    }
-                    if vm.playingSourceProvider == .local {
-                        return "本地"
-                    }
-                    return vm.playingQuality.isEmpty ? Formatters.quality(vm.qualitySetting) : Formatters.quality(vm.playingQuality)
-                }()
-                let label = vm.effectPreset == .off ? "\(qText) · 音效" : "\(qText) · \(vm.effectPreset.label)"
-                HStack(spacing: 5) {
-                    Image(systemName: vm.playingSourceProvider == .tingyou ? "arrow.triangle.2.circlepath" : "waveform")
-                        .font(.caption2.weight(.semibold))
-                    Text(label)
-                        .font(.caption.weight(.medium))
-                }
-                .foregroundStyle(Color.white.opacity(0.88))
-                .padding(.horizontal, 13)
-                .padding(.vertical, 6)
-                .background(Capsule(style: .continuous).fill(Color.white.opacity(0.12)))
+                let eff = vm.effectPreset == .off ? "音效预设与播放源" : "音效 · \(vm.effectPreset.label)"
+                Label(eff, systemImage: "waveform")
             }
-            .buttonStyle(PressableButtonStyle(scale: 0.94))
 
-            Spacer()
+            if vm.playingSourceProvider != .local && vm.playingSourceProvider != .rss {
+                if !(vm.sourceStrategy == .ximalayaOnly && vm.playingSourceProvider == .ximalaya) {
+                    Button {
+                        vm.switchCurrentTrackSource()
+                    } label: {
+                        Label(
+                            vm.playingSourceProvider == .tingyou ? "切回喜马拉雅主源" : "切换至听友备用源",
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                    }
+                }
+            }
 
             Button {
-                vm.saveCurrentBookmark()
+                showTrimSheet = true
             } label: {
-                Image(systemName: "bookmark")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.86))
-                    .frame(width: 40, height: 40)
+                Label(vm.skipTrimEnabled ? "跳过头尾（已开）" : "跳过头尾设置", systemImage: "chevron.right.2")
             }
-            .buttonStyle(PressableButtonStyle(scale: 0.90))
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 2)
-    }
 
-    private var trackMetaSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MarqueeText(
-                text: vm.playingTrack?.title ?? "未在播放",
-                font: UIFont.systemFont(ofSize: 21, weight: .bold),
-                color: UIColor.white
-            )
-            .frame(height: 28)
-
-            if let track = vm.playingTrack {
-                HStack(spacing: 8) {
-                    Button {
-                        if !track.albumKey.isEmpty {
-                            let seed = try? Album(
-                                rawId: track.albumKey,
-                                title: track.album,
-                                artist: track.artist,
-                                artistUid: track.artistUid,
-                                coverUrl: track.coverUrl
-                            )
-                            vm.playerOpen = false
-                            vm.openAlbum(albumId: track.albumKey, seed: seed)
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(track.album.isEmpty ? "喜马拉雅声音" : track.album)
-                                .font(.subheadline.weight(.regular))
-                                .foregroundStyle(Color.white.opacity(0.74))
-                                .lineLimit(1)
-                            if !track.albumKey.isEmpty {
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(Color.white.opacity(0.55))
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-
-                    if !track.albumKey.isEmpty {
-                        Button {
-                            vm.setSubscribed(albumId: track.albumKey, subscribed: !isSubscribedCurrentAlbum)
-                        } label: {
-                            Text(isSubscribedCurrentAlbum ? "已订阅" : "+ 订阅")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(isSubscribedCurrentAlbum ? Color.white.opacity(0.85) : Color.black.opacity(0.85))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 4)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(isSubscribedCurrentAlbum ? Color.white.opacity(0.18) : Color.white.opacity(0.92))
-                                )
-                        }
-                        .buttonStyle(PressableButtonStyle(scale: 0.94))
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-
-                    if !track.artist.isEmpty {
-                        Button {
-                            vm.playerOpen = false
-                            vm.openAuthor(uid: track.artistUid, name: track.artist)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "person.fill")
-                                    .font(.system(size: 10))
-                                Text(track.artist)
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(Color.white.opacity(0.80))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.white.opacity(0.12)))
-                        }
-                        .buttonStyle(PressableButtonStyle(scale: 0.94))
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-
-                    Spacer(minLength: 0)
+            if vm.playingTrack?.isCustomStream != true {
+                Button {
+                    vm.setDanmakuEnabled(!vm.danmakuEnabled)
+                    vm.showToast(vm.danmakuEnabled ? "已开启封面弹幕" : "已关闭封面弹幕")
+                } label: {
+                    Label(
+                        vm.danmakuEnabled ? "关闭封面弹幕" : "开启封面弹幕",
+                        systemImage: vm.danmakuEnabled ? "captions.bubble.fill" : "captions.bubble"
+                    )
                 }
             }
+
+            if let track, !track.albumKey.isEmpty {
+                Divider()
+                Button {
+                    let seed = try? Album(
+                        rawId: track.albumKey,
+                        title: track.album,
+                        artist: track.artist,
+                        artistUid: track.artistUid,
+                        coverUrl: track.coverUrl
+                    )
+                    vm.playerOpen = false
+                    vm.openAlbum(albumId: track.albumKey, seed: seed)
+                } label: {
+                    Label("前往节目详情", systemImage: "rectangle.stack")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color.white.opacity(0.18)))
         }
+        .accessibilityLabel("更多播放器选项")
     }
 
-    private var upperActionRow: some View {
+    // MARK: - Apple Podcasts 5-Button Main Transport Row (1.5× · ↺15 · ▶ · ↻30 · ☾)
+
+    private var mainTransportRow: some View {
         let speedText: String = {
-            if abs(vm.playSpeed - 1.0) < 0.01 { return "1.0倍速" }
             let rounded = (vm.playSpeed * 10).rounded() / 10
-            return String(format: "%.1f倍速", rounded)
+            if abs(rounded - rounded.rounded()) < 0.01 {
+                return String(format: "%.0f×", rounded)
+            }
+            return String(format: "%.1f×", rounded)
         }()
-        let dl = vm.playingTrack.flatMap { vm.downloadTask(for: $0.id) }
-        let dlIcon = dl?.state == .done ? "checkmark.circle" : (dl?.state == .failed ? "arrow.clockwise.circle" : "arrow.down.circle")
-        let dlLabel = dl?.state == .done ? "已下载" : (dl?.state == .running ? "下载中" : "下载")
 
         return HStack(spacing: 0) {
-            // 1. 跳过头尾
-            ximalayaToolItem(
-                icon: "chevron.right.2",
-                label: "跳过头尾",
-                tint: vm.skipTrimEnabled ? Color.white : Color.white.opacity(0.76)
-            ) {
-                showTrimSheet = true
-            } onLongPress: {
-                vm.setSkipTrim(enabled: !vm.skipTrimEnabled)
-                vm.showToast(vm.skipTrimEnabled ? "已开启跳过头尾" : "已关闭跳过头尾")
-            }
-
-            // 2. 下载
-            ximalayaToolItem(
-                icon: dlIcon,
-                label: dlLabel,
-                tint: dl?.state == .done ? palette.primary : Color.white.opacity(0.76)
-            ) {
-                guard vm.playingTrack != nil else { return }
-                if let dl, dl.state == .failed {
-                    vm.container.downloads.retry(id: dl.id)
-                } else if dl == nil {
-                    showDownloadQualitySheet = true
-                }
-            }
-
-            // 3. 倍速 (NO highlight box — clean icon + text matching Ximalaya!)
-            ximalayaToolItem(
-                icon: "gauge.with.needle",
-                label: speedText,
-                tint: Color.white.opacity(0.78)
-            ) {
+            // 1. 倍速（无高亮背景框，纯净白色文字）
+            Button {
                 showSpeedSheet = true
+            } label: {
+                Text(speedText)
+                    .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .frame(maxWidth: .infinity, minHeight: 44)
             }
+            .buttonStyle(PressableButtonStyle(scale: 0.90))
+            .accessibilityLabel("倍速 \(speedText)")
 
-            // 4. 评论（长按开关封面弹幕）
-            ximalayaToolItem(
-                icon: "text.bubble",
-                label: "评论",
-                tint: Color.white.opacity(0.78)
-            ) {
-                vm.openComments()
-            } onLongPress: {
-                vm.setDanmakuEnabled(!vm.danmakuEnabled)
-                vm.showToast(vm.danmakuEnabled ? "已开启封面弹幕" : "已关闭封面弹幕")
+            // 2. 后退 15 秒
+            Button {
+                vm.skipBy(deltaMs: -15_000)
+            } label: {
+                Image(systemName: "gobackward.15")
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
             }
+            .buttonStyle(PressableButtonStyle(scale: 0.88))
+            .accessibilityLabel("后退 15 秒")
 
-            // 5. 喜欢
-            ximalayaToolItem(
-                icon: vm.isPlayingTrackFavorited ? "heart.fill" : "heart",
-                label: "喜欢",
-                tint: vm.isPlayingTrackFavorited ? Color(argb: 0xFFFF5E7E) : Color.white.opacity(0.78)
-            ) {
-                if let track = vm.playingTrack {
-                    vm.toggleFavorite(track)
-                }
+            // 3. 播放 / 暂停（Apple 播客纯白大图标）
+            PlayerPlayPauseButton(progress: vm.progress, resolving: vm.playbackResolving) {
+                vm.togglePlayback()
             }
-        }
-    }
+            .frame(maxWidth: .infinity)
 
-    private func ximalayaToolItem(
-        icon: String,
-        label: String,
-        tint: Color,
-        action: @escaping () -> Void,
-        onLongPress: (() -> Void)? = nil
-    ) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 20, weight: .regular))
-            Text(label)
-                .font(.system(size: 11, weight: .regular))
-                .lineLimit(1)
-        }
-        .foregroundStyle(tint)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(.isButton)
-        .onTapGesture(perform: action)
-        .onLongPressGesture {
-            if let onLongPress { onLongPress() }
-        }
-    }
+            // 4. 前进 30 秒
+            Button {
+                vm.skipBy(deltaMs: 30_000)
+            } label: {
+                Image(systemName: "goforward.30")
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.88))
+            .accessibilityLabel("前进 30 秒")
 
-    private var bottomTransportRow: some View {
-        HStack(spacing: 0) {
-            // 1. 定时关闭
+            // 5. 定时关闭（☾）
             SleepTransportButton(
                 progress: vm.progress,
                 remainingTracks: vm.sleepRemainingTracks
@@ -730,60 +800,82 @@ public struct PlayerFullSheet: View {
                 showSleepSheet = true
             }
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    // MARK: - Apple Podcasts Minimal Bottom Utility Row
+
+    private var bottomUtilityRow: some View {
+        HStack(spacing: 0) {
+            // 1. 评论 / 弹幕
+            Button {
+                vm.openComments()
+            } label: {
+                Image(systemName: "quote.bubble")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.76))
+                    .frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.90))
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    vm.setDanmakuEnabled(!vm.danmakuEnabled)
+                    vm.showToast(vm.danmakuEnabled ? "已开启封面弹幕" : "已关闭封面弹幕")
+                }
+            )
+            .accessibilityLabel("评论")
 
             // 2. 上一集
             Button {
                 vm.previousTrack()
             } label: {
                 Image(systemName: "backward.end.fill")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.76))
+                    .frame(maxWidth: .infinity, minHeight: 40)
             }
-            .buttonStyle(PressableButtonStyle(scale: 0.88))
+            .buttonStyle(PressableButtonStyle(scale: 0.90))
+            .accessibilityLabel("上一集")
 
-            // 3. 播放/暂停大白圆按钮
-            PlayerPlayPauseButton(progress: vm.progress, resolving: vm.playbackResolving) {
-                vm.togglePlayback()
-            }
-            .frame(maxWidth: .infinity)
+            // 3. 隔空播放 / 音频输出（原生 AVRoutePickerView）
+            AirPlayRoutePicker()
+                .frame(maxWidth: .infinity, maxHeight: 40)
+                .accessibilityLabel("音频输出与隔空播放")
 
             // 4. 下一集
             Button {
                 vm.nextTrack()
             } label: {
                 Image(systemName: "forward.end.fill")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.76))
+                    .frame(maxWidth: .infinity, minHeight: 40)
             }
-            .buttonStyle(PressableButtonStyle(scale: 0.88))
+            .buttonStyle(PressableButtonStyle(scale: 0.90))
+            .accessibilityLabel("下一集")
 
             // 5. 播放列表
             Button {
                 showQueueSheet = true
             } label: {
-                VStack(spacing: 5) {
-                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                        .font(.system(size: 20, weight: .regular))
-                    Text("播放列表")
-                        .font(.system(size: 11, weight: .regular))
-                }
-                .foregroundStyle(Color.white.opacity(0.84))
-                .frame(maxWidth: .infinity)
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.76))
+                    .frame(maxWidth: .infinity, minHeight: 40)
             }
             .buttonStyle(PressableButtonStyle(scale: 0.90))
+            .accessibilityLabel("播放列表")
         }
     }
 }
 
-// MARK: - Isolated Player Subviews
+// MARK: - Isolated Apple Podcasts Player Subviews
 
-private struct XimalayaProgressRow: View {
+private struct ApplePodcastsProgressRow: View {
     @ObservedObject var progress: PlaybackProgressStore
+    let badgeText: String
+    let onTapBadge: () -> Void
     let onSeek: (Int64) -> Void
-    let onSkipBackward: () -> Void
-    let onSkipForward: () -> Void
 
     @State private var isDragging = false
     @State private var dragFraction: Double = 0
@@ -793,42 +885,21 @@ private struct XimalayaProgressRow: View {
         let liveFraction = max(0, min(1, Double(progress.positionMs) / total))
         let fraction = isDragging ? dragFraction : liveFraction
         let displayPosMs = Int64(fraction * total)
-        let timeLabel = "\(Formatters.durationMs(displayPosMs))/\(Formatters.durationMs(progress.durationMs))"
+        let remainingMs = max(0, progress.durationMs - displayPosMs)
 
-        HStack(spacing: 12) {
-            Button(action: onSkipBackward) {
-                Image(systemName: "gobackward.15")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(Color.white.opacity(0.86))
-                    .frame(width: 30, height: 30)
-            }
-            .buttonStyle(PressableButtonStyle(scale: 0.88))
-
+        VStack(spacing: 8) {
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
-                let pillWidth: CGFloat = min(98, max(78, width * 0.34))
-                let usable = max(1, width - pillWidth)
-                let pillX = usable * fraction
+                let barHeight: CGFloat = isDragging ? 11 : 6.5
 
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.26))
-                        .frame(height: isDragging ? 4.5 : 3)
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: barHeight)
 
                     Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.95))
-                        .frame(width: max(4, pillX + pillWidth * 0.5), height: isDragging ? 4.5 : 3)
-
-                    Text(timeLabel)
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Color.black.opacity(0.86))
-                        .frame(width: pillWidth, height: 22)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color.white)
-                                .shadow(color: .black.opacity(0.24), radius: 4, y: 2)
-                        )
-                        .offset(x: pillX)
+                        .fill(Color.white.opacity(isDragging ? 0.96 : 0.78))
+                        .frame(width: max(barHeight, width * fraction), height: barHeight)
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -847,17 +918,95 @@ private struct XimalayaProgressRow: View {
                         }
                 )
             }
-            .frame(height: 28)
+            .frame(height: 22)
 
-            Button(action: onSkipForward) {
-                Image(systemName: "goforward.30")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(Color.white.opacity(0.86))
-                    .frame(width: 30, height: 30)
+            HStack(alignment: .center) {
+                Text(Formatters.durationMs(displayPosMs))
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.60))
+
+                Spacer()
+
+                Button(action: onTapBadge) {
+                    Text(badgeText)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Text("-\(Formatters.durationMs(remainingMs))")
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.60))
             }
-            .buttonStyle(PressableButtonStyle(scale: 0.88))
         }
     }
+}
+
+private struct ApplePodcastsVolumeRow: View {
+    @Binding var volume: Double
+    @State private var isDragging = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.58))
+
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let barHeight: CGFloat = isDragging ? 10 : 6
+                let clamped = max(0, min(1, volume))
+
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: barHeight)
+
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(isDragging ? 0.96 : 0.78))
+                        .frame(width: max(barHeight, width * clamped), height: barHeight)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { val in
+                            if !isDragging {
+                                withAnimation(AppAnimation.quick) { isDragging = true }
+                            }
+                            volume = max(0, min(1, Double(val.location.x / width)))
+                        }
+                        .onEnded { val in
+                            volume = max(0, min(1, Double(val.location.x / width)))
+                            withAnimation(AppAnimation.quick) { isDragging = false }
+                        }
+                )
+            }
+            .frame(height: 22)
+
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.58))
+        }
+    }
+}
+
+private struct AirPlayRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = UIColor.white.withAlphaComponent(0.76)
+        picker.activeTintColor = UIColor.white
+        picker.prioritizesVideoDevices = false
+        picker.backgroundColor = .clear
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
 private struct PlayerArtworkView: View {
@@ -870,26 +1019,26 @@ private struct PlayerArtworkView: View {
 
     var body: some View {
         ZStack {
-            CoverImage(urlString: coverUrl, size: size, cornerRadius: 16, onImageLoaded: onImageLoaded)
+            CoverImage(urlString: coverUrl, size: size, cornerRadius: 14, onImageLoaded: onImageLoaded)
                 .overlay {
                     if danmakuEnabled && !entries.isEmpty {
                         CoverDanmakuCanvas(entries: entries, isPlaying: progress.isPlaying)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                 }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
                 )
                 .shadow(
-                    color: .black.opacity(progress.isPlaying ? 0.38 : 0.20),
-                    radius: progress.isPlaying ? 22 : 10,
-                    y: progress.isPlaying ? 12 : 6
+                    color: .black.opacity(progress.isPlaying ? 0.42 : 0.22),
+                    radius: progress.isPlaying ? 26 : 12,
+                    y: progress.isPlaying ? 14 : 6
                 )
-                .scaleEffect(progress.isPlaying ? 1.0 : 0.94)
+                .scaleEffect(progress.isPlaying ? 1.0 : 0.93)
                 .animation(AppAnimation.nowPlayingCurve, value: progress.isPlaying)
         }
-        .frame(height: size + 6)
+        .frame(height: size + 8)
     }
 }
 
@@ -901,21 +1050,21 @@ private struct PlayerPlayPauseButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 64, height: 64)
-                    .shadow(color: .black.opacity(0.26), radius: 12, y: 5)
                 if resolving {
-                    ProgressView().tint(.black)
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(1.25)
                 } else {
                     Image(systemName: progress.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundStyle(Color.black)
+                        .font(.system(size: 42, weight: .bold))
+                        .foregroundStyle(.white)
                         .offset(x: progress.isPlaying ? 0 : 2)
                 }
             }
+            .frame(width: 66, height: 66)
         }
-        .buttonStyle(PressableButtonStyle(scale: 0.90))
+        .buttonStyle(PressableButtonStyle(scale: 0.88))
+        .accessibilityLabel(progress.isPlaying ? "暂停" : "播放")
     }
 }
 
@@ -925,27 +1074,31 @@ private struct SleepTransportButton: View {
     let action: () -> Void
 
     var body: some View {
-        let label: String = {
-            if remainingTracks == 1 { return "播完停" }
-            if remainingTracks > 1 { return "播完\(remainingTracks)集" }
+        let activeLabel: String? = {
+            if remainingTracks == 1 { return "1集" }
+            if remainingTracks > 1 { return "\(remainingTracks)集" }
             if progress.sleepRemainingSeconds > 0 {
                 let mins = max(1, (progress.sleepRemainingSeconds + 59) / 60)
-                return "\(mins)分钟"
+                return "\(mins)分"
             }
-            return "定时关闭"
+            return nil
         }()
+
         Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: "clock")
-                    .font(.system(size: 20, weight: .regular))
-                Text(label)
-                    .font(.system(size: 11, weight: .regular))
-                    .lineLimit(1)
+            VStack(spacing: 2) {
+                Image(systemName: activeLabel != nil ? "moon.zzz.fill" : "moon.fill")
+                    .font(.system(size: 20, weight: .medium))
+                if let activeLabel {
+                    Text(activeLabel)
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .lineLimit(1)
+                }
             }
-            .foregroundStyle(Color.white.opacity(0.84))
-            .frame(maxWidth: .infinity)
+            .foregroundStyle(activeLabel != nil ? Color.white : Color.white.opacity(0.84))
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(PressableButtonStyle(scale: 0.90))
+        .accessibilityLabel("定时关闭")
     }
 }
 
@@ -999,7 +1152,7 @@ private struct CoverDanmakuCanvas: View {
     }
 }
 
-// MARK: - Ximalaya-Style Speed Ruler Sheet
+// MARK: - Speed Ruler Sheet
 
 private struct SpeedSheet: View {
     @ObservedObject var vm: MainViewModel
@@ -1026,7 +1179,6 @@ private struct SpeedSheet: View {
             .padding(.top, 18)
             .padding(.bottom, 10)
 
-            // Interactive tick ruler
             GeometryReader { geo in
                 let count = tickValues.count
                 let paddingX: CGFloat = 22
@@ -1078,7 +1230,6 @@ private struct SpeedSheet: View {
             }
             .frame(height: 60)
 
-            // 5 circular quick-select pills matching Ximalaya
             HStack(spacing: 0) {
                 ForEach(quickPresets, id: \.self) { val in
                     let selected = abs(localSpeed - val) < 0.04
@@ -1093,7 +1244,7 @@ private struct SpeedSheet: View {
                             .frame(width: 54, height: 54)
                             .background(
                                 Circle()
-                                    .stroke(selected ? palette.primary : palette.outline.opacity(0.6), lineWidth: selected ? 1.4 : 0.8)
+                                    .stroke(selected ? palette.primary : palette.outline.opacity(0.6), lineWidth: selected ? 1.5 : 0.8)
                             )
                     }
                     .buttonStyle(PressableButtonStyle(scale: 0.92))
@@ -1109,9 +1260,9 @@ private struct SpeedSheet: View {
             Button {
                 dismiss()
             } label: {
-                Text("取消")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(palette.textPrimary)
+                Text("完成")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.primary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                     .contentShape(Rectangle())
@@ -1127,7 +1278,7 @@ private struct SpeedSheet: View {
     }
 }
 
-// MARK: - Ximalaya-Style Sleep Timer Radio Sheet
+// MARK: - Sleep Timer Sheet
 
 private struct SleepTimerSheet: View {
     @ObservedObject var vm: MainViewModel
@@ -1152,13 +1303,20 @@ private struct SleepTimerSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            Text("睡眠定时")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(palette.textPrimary)
+                .padding(.vertical, 14)
+
+            Divider().opacity(0.6)
+
             ScrollView {
                 VStack(spacing: 0) {
                     radioRow(title: "不开启", selected: isOff) {
                         vm.cancelSleepTimer()
                         dismiss()
                     }
-                    radioRow(title: "播完当前声音", selected: vm.sleepRemainingTracks == 1) {
+                    radioRow(title: "当前单集结束时", selected: vm.sleepRemainingTracks == 1) {
                         vm.setSleepAfterTracks(1)
                         dismiss()
                     }
@@ -1182,14 +1340,13 @@ private struct SleepTimerSheet: View {
                     radioRow(
                         title: isCustomMinutesSelected
                             ? "自定义（剩余 \(Formatters.durationSeconds(Double(progress.sleepRemainingSeconds)))）"
-                            : "自定义",
+                            : "自定义分钟…",
                         selected: isCustomMinutesSelected
                     ) {
                         customMinutes = ""
                         showCustomAlert = true
                     }
                 }
-                .padding(.top, 6)
             }
 
             Divider()
@@ -1198,8 +1355,8 @@ private struct SleepTimerSheet: View {
                 dismiss()
             } label: {
                 Text("关闭")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(palette.textPrimary)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.primary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                     .contentShape(Rectangle())
@@ -1227,18 +1384,13 @@ private struct SleepTimerSheet: View {
             Button(action: action) {
                 HStack {
                     Text(title)
-                        .font(.system(size: 15.5, weight: selected ? .medium : .regular))
+                        .font(.system(size: 15.5, weight: selected ? .semibold : .regular))
                         .foregroundStyle(selected ? palette.primary : palette.textPrimary)
                     Spacer()
-                    ZStack {
-                        Circle()
-                            .stroke(selected ? palette.primary : palette.outline.opacity(0.8), lineWidth: 1.4)
-                            .frame(width: 20, height: 20)
-                        if selected {
-                            Circle()
-                                .fill(palette.primary)
-                                .frame(width: 12, height: 12)
-                        }
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(palette.primary)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -1363,7 +1515,7 @@ public struct EffectSheet: View {
                                     .foregroundStyle(palette.textSecondary)
                             }
                             Spacer()
-                            if vm.playingSourceProvider != .local {
+                            if vm.playingSourceProvider != .local && vm.playingSourceProvider != .rss {
                                 if vm.sourceStrategy == .ximalayaOnly && vm.playingSourceProvider == .ximalaya {
                                     Text("已锁定喜马源")
                                         .font(.caption)
@@ -1379,7 +1531,7 @@ public struct EffectSheet: View {
                             }
                         }
                         .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.cardHigh))
                     }
 
                     if vm.effectPreset != .off {
@@ -1426,7 +1578,7 @@ public struct EffectSheet: View {
                                 .padding(12)
                                 .background(
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(selected ? palette.primaryContainer : palette.card)
+                                        .fill(selected ? palette.primaryContainer : palette.cardHigh)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1437,7 +1589,7 @@ public struct EffectSheet: View {
             }
             .background(palette.background.ignoresSafeArea())
             .onAppear { localStrength = Double(vm.effectStrength) }
-            .navigationTitle("音效预设")
+            .navigationTitle("音效与播放源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1513,7 +1665,7 @@ private struct CommentsSheet: View {
                             }
                         }
                         .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(palette.card))
+                        .background(RoundedRectangle(cornerRadius: 14).fill(palette.cardHigh.opacity(0.6)))
                         .onAppear {
                             if idx >= vm.comments.count - 2 && vm.commentsHasMore {
                                 vm.loadMoreComments()
@@ -1540,7 +1692,7 @@ private struct CommentsSheet: View {
     }
 }
 
-// MARK: - Ximalaya-Style Playback List Sheet (播放列表 · 双向分页续载)
+// MARK: - Playback List Sheet (播放列表 · 双向分页续载)
 
 private struct PlaybackListSheet: View {
     @ObservedObject var vm: MainViewModel
@@ -1570,7 +1722,6 @@ private struct PlaybackListSheet: View {
                 ScrollView {
                     let tracks = displayedTracks
                     LazyVStack(spacing: 0) {
-                        // Top bidirectional loader (scroll UP to load earlier episodes)
                         if !vm.queueReversed && vm.hasPreviousQueueItems {
                             topLoaderRow(tracks: tracks, proxy: proxy)
                         } else if vm.queueReversed && vm.hasMoreQueueItems {
@@ -1633,7 +1784,6 @@ private struct PlaybackListSheet: View {
                             }
                         }
 
-                        // Bottom bidirectional loader (scroll DOWN to load newer episodes)
                         if !vm.queueReversed {
                             bottomLoaderRow
                         } else if vm.hasPreviousQueueItems {
@@ -1705,8 +1855,8 @@ private struct PlaybackListSheet: View {
                 dismiss()
             } label: {
                 Text("关闭")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(palette.textPrimary)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.primary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                     .contentShape(Rectangle())
@@ -1760,7 +1910,7 @@ private struct PlaybackListSheet: View {
 
             Spacer(minLength: 6)
 
-            if let aid = track?.albumKey, !aid.isEmpty {
+            if let aid = track?.albumKey, !aid.isEmpty, track?.isCustomStream != true {
                 Button {
                     vm.setSubscribed(albumId: aid, subscribed: !isSubscribed)
                 } label: {
@@ -1845,7 +1995,6 @@ private struct PlaybackListSheet: View {
                 }
                 .buttonStyle(.plain)
                 .onAppear {
-                    // Only trigger auto-prepend after initial scroll onto current track has settled
                     guard allowTopAutoLoad, !vm.queueLoadingPrevious else { return }
                     let anchorId = tracks.first?.id
                     Task {

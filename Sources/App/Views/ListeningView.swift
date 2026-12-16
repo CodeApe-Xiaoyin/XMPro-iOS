@@ -16,37 +16,14 @@ public struct ListeningView: View {
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
-            if !vm.signedIn && selectedTab != .bookmarks {
-                Spacer()
-                VStack(spacing: 14) {
-                    Image(systemName: "headphones.circle.fill")
-                        .font(.system(size: 52))
-                        .foregroundStyle(palette.accentGradient)
-                    Text("登录后查看订阅、更新与云历史")
-                        .font(.subheadline)
-                        .foregroundStyle(palette.textSecondary)
-                    Button {
-                        vm.destination = .settings
-                    } label: {
-                        Text("前往登录")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 10)
-                            .background(Capsule(style: .continuous).fill(palette.accentGradient))
-                    }
-                    .buttonStyle(PressableButtonStyle())
+
+            TabView(selection: $selectedTab) {
+                ForEach(vm.listeningTabOrder) { tab in
+                    tabBody(for: tab)
+                        .tag(tab)
                 }
-                Spacer()
-            } else {
-                TabView(selection: $selectedTab) {
-                    ForEach(vm.listeningTabOrder) { tab in
-                        tabBody(for: tab)
-                            .tag(tab)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
         }
         .background(palette.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -73,42 +50,50 @@ public struct ListeningView: View {
     }
 
     private var headerBar: some View {
-        VStack(spacing: 10) {
-            HStack(alignment: .center) {
+        VStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
                 Text("听书")
-                    .font(.largeTitle.weight(.bold))
+                    .font(.system(size: 34, weight: .bold))
                     .foregroundStyle(palette.textPrimary)
-                Spacer()
-                Button {
-                    showTabOrderSheet = true
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(palette.cardHigh))
-                }
-                .buttonStyle(PressableButtonStyle())
 
-                Button {
-                    Task { await vm.refreshListening() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(palette.cardHigh))
+                Spacer()
+
+                HStack(spacing: 0) {
+                    Button {
+                        showTabOrderSheet = true
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(PressableButtonStyle(scale: 0.90))
+                    .accessibilityLabel("标签排序")
+
+                    Button {
+                        Task { await vm.refreshListening() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(PressableButtonStyle(scale: 0.90))
+                    .accessibilityLabel("刷新听书动态")
                 }
-                .buttonStyle(PressableButtonStyle())
+                .compatGlass(interactive: true, in: Capsule(style: .continuous))
+                .shadow(color: .black.opacity(palette.isDark ? 0.28 : 0.06), radius: 6, y: 2)
+
+                PodcastsAccountAvatarButton(vm: vm)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 6)
+            .padding(.top, 8)
 
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.textSecondary)
-                TextField("筛选更新、订阅、历史与收藏", text: $filterText)
+                TextField("筛选订阅、更新、历史与书签", text: $filterText)
                     .font(.subheadline)
                 if !filterText.isEmpty {
                     Button { filterText = "" } label: {
@@ -118,19 +103,31 @@ public struct ListeningView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .frame(height: 38)
-            .background(Capsule(style: .continuous).fill(palette.cardHigh))
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.cardHigh))
             .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(vm.listeningTabOrder) { tab in
-                        PillChip(title: tab.label, selected: selectedTab == tab) {
+                        Button {
                             withAnimation(AppAnimation.snappy) {
                                 selectedTab = tab
                             }
+                        } label: {
+                            let selected = selectedTab == tab
+                            Text(tab.label)
+                                .font(.subheadline.weight(selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? .white : palette.textPrimary)
+                                .padding(.horizontal, 15)
+                                .padding(.vertical, 7)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(selected ? palette.primary : palette.cardHigh)
+                                )
                         }
+                        .buttonStyle(PressableButtonStyle(scale: 0.95))
                         .onLongPressGesture {
                             showTabOrderSheet = true
                         }
@@ -139,16 +136,55 @@ public struct ListeningView: View {
                 .padding(.horizontal, 16)
             }
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, 10)
     }
 
     @ViewBuilder
     private func tabBody(for tab: ListeningTabKey) -> some View {
         switch tab {
-        case .subscriptions: subscriptionsAndUpdatesTab
-        case .history: historyTab
-        case .favorites: favoritesTab
-        case .bookmarks: bookmarksTab
+        case .subscriptions:
+            if !vm.signedIn {
+                signInPromptView(subtitle: "登录后同步喜马拉雅订阅专辑与最新剧集动态")
+            } else {
+                subscriptionsAndUpdatesTab
+            }
+        case .history:
+            historyTab
+        case .favorites:
+            if !vm.signedIn {
+                signInPromptView(subtitle: "登录后同步你在喜马拉雅收藏的声音")
+            } else {
+                favoritesTab
+            }
+        case .bookmarks:
+            bookmarksTab
+        }
+    }
+
+    private func signInPromptView(subtitle: String) -> some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "headphones.circle.fill")
+                .font(.system(size: 54))
+                .foregroundStyle(palette.primary)
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(palette.textSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Button {
+                vm.accountSheetOpen = true
+            } label: {
+                Text("前往登录")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 11)
+                    .background(Capsule(style: .continuous).fill(palette.primary))
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.96))
+            Spacer()
+            PlayerClearanceSpacer(hasMiniPlayer: vm.playingTitle != nil)
         }
     }
 
@@ -169,17 +205,20 @@ public struct ListeningView: View {
         )
     }
 
+    // MARK: - Subscriptions & Updates
+
     private var subscriptionsAndUpdatesTab: some View {
         let filteredUpdates = vm.updates.filter { matchesFilter($0.track.title, $0.track.album, $0.track.artist) }
         let filteredSubs = vm.subscriptions.filter { matchesFilter($0.album.title, $0.album.artist, $0.latestTitle) }
 
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 if !vm.subscriptions.isEmpty && filterText.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("常听订阅")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.textSecondary)
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
+
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(spacing: 12) {
                                 ForEach(vm.subscriptions.prefix(20)) { item in
@@ -188,23 +227,26 @@ public struct ListeningView: View {
                                     } label: {
                                         VStack(spacing: 6) {
                                             ZStack(alignment: .topTrailing) {
-                                                CoverImage(urlString: item.album.coverUrl, size: 68, cornerRadius: 14)
-                                                    .shadow(color: .black.opacity(palette.isDark ? 0.28 : 0.08), radius: 5, y: 3)
+                                                CoverImage(urlString: item.album.coverUrl, size: 72, cornerRadius: 12)
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                            .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+                                                    )
                                                 if item.unreadCount > 0 {
                                                     Text(item.unreadCount > 99 ? "99+" : "\(item.unreadCount)")
                                                         .font(.system(size: 10, weight: .bold))
                                                         .foregroundStyle(.white)
-                                                        .padding(.horizontal, 5)
+                                                        .padding(.horizontal, 5.5)
                                                         .padding(.vertical, 2)
                                                         .background(Capsule().fill(palette.primary))
                                                         .offset(x: 4, y: -4)
                                                 }
                                             }
                                             Text(item.album.title)
-                                                .font(.caption2.weight(.medium))
+                                                .font(.caption.weight(.medium))
                                                 .foregroundStyle(palette.textPrimary)
                                                 .lineLimit(1)
-                                                .frame(width: 70)
+                                                .frame(width: 74)
                                         }
                                     }
                                     .buttonStyle(PressableButtonStyle())
@@ -216,11 +258,10 @@ public struct ListeningView: View {
                     }
                 }
 
-                // Recent Updates section (if any)
                 if !filteredUpdates.isEmpty {
                     HStack {
                         Text("最近更新")
-                            .font(.headline.weight(.bold))
+                            .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
                         Spacer()
                         Text("\(filteredUpdates.count) 条")
@@ -234,66 +275,73 @@ public struct ListeningView: View {
                         Text(group.day)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.textSecondary)
+                            .padding(.top, 2)
+
                         ForEach(group.items) { item in
                             let isPlayingThis = vm.playingTrack?.id == item.track.id
-                            HStack(spacing: 12) {
-                                CoverImage(urlString: item.track.coverUrl, size: 54, cornerRadius: 10)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        if isPlayingThis {
-                                            ListeningPlayingWave(progress: vm.progress, tint: UIColor(palette.primary))
-                                                .frame(width: 14, height: 12)
+                            VStack(spacing: 0) {
+                                HStack(spacing: 12) {
+                                    CoverImage(urlString: item.track.coverUrl, size: 54, cornerRadius: 10)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            if isPlayingThis {
+                                                ListeningPlayingWave(progress: vm.progress, tint: UIColor(palette.primary))
+                                                    .frame(width: 14, height: 12)
+                                            }
+                                            Text(item.track.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(isPlayingThis ? palette.primary : palette.textPrimary)
+                                                .lineLimit(2)
                                         }
-                                        Text(item.track.title)
-                                            .font(.subheadline.weight(isPlayingThis ? .semibold : .medium))
-                                            .foregroundStyle(isPlayingThis ? palette.primary : palette.textPrimary)
-                                            .lineLimit(2)
+                                        HStack(spacing: 6) {
+                                            Text(item.track.album)
+                                                .font(.caption)
+                                                .foregroundStyle(palette.textSecondary)
+                                                .lineLimit(1)
+                                            if vm.hasLocalDownload(item.track.id) { DownloadBadge() }
+                                        }
                                     }
-                                    HStack(spacing: 6) {
-                                        Text(item.track.album)
-                                            .font(.caption)
-                                            .foregroundStyle(palette.textSecondary)
-                                            .lineLimit(1)
-                                        if vm.hasLocalDownload(item.track.id) { DownloadBadge() }
-                                    }
-                                }
-                                Spacer()
-                                ListeningPlayButton(
-                                    isPlayingThis: isPlayingThis,
-                                    progress: vm.progress,
-                                    size: 28,
-                                    tint: palette.primary
-                                ) {
-                                    if isPlayingThis {
-                                        vm.togglePlayback()
-                                    } else {
-                                        vm.playUpdates(startingAt: item.track)
+                                    Spacer()
+                                    ListeningPlayButton(
+                                        isPlayingThis: isPlayingThis,
+                                        progress: vm.progress,
+                                        size: 28,
+                                        tint: palette.primary
+                                    ) {
+                                        if isPlayingThis {
+                                            vm.togglePlayback()
+                                        } else {
+                                            vm.playUpdates(startingAt: item.track)
+                                        }
                                     }
                                 }
-                            }
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                if !item.track.albumKey.isEmpty {
-                                    vm.openAlbum(albumId: item.track.albumKey, seed: seedAlbum(from: item.track))
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if !item.track.albumKey.isEmpty {
+                                        vm.openAlbum(albumId: item.track.albumKey, seed: seedAlbum(from: item.track))
+                                    }
                                 }
+                                Divider().padding(.leading, 66).opacity(0.55)
                             }
                         }
                     }
 
                     if vm.updatesHasMore {
                         Button("加载更多更新") { vm.loadMoreUpdates() }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.primary)
                             .frame(maxWidth: .infinity)
-                            .buttonStyle(.bordered)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.primaryContainer))
+                            .buttonStyle(.plain)
                     }
                 }
 
-                // All Subscribed Albums section (always visible right below)
                 if !filteredSubs.isEmpty {
                     HStack {
                         Text("全部订阅")
-                            .font(.headline.weight(.bold))
+                            .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
                         Spacer()
                         Text("\(filteredSubs.count) 张专辑")
@@ -307,57 +355,69 @@ public struct ListeningView: View {
                         Text(group.day)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.textSecondary)
+                            .padding(.top, 2)
+
                         ForEach(group.items) { item in
                             let total = max(item.album.total, vm.subscriptionTotals[item.album.id] ?? 0)
-                            HStack(spacing: 12) {
-                                CoverImage(urlString: item.album.coverUrl, size: 62, cornerRadius: 12)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.album.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .lineLimit(1)
-                                    if !item.latestTitle.isEmpty {
-                                        Text(item.latestTitle)
-                                            .font(.caption)
-                                            .foregroundStyle(palette.textSecondary)
+                            VStack(spacing: 0) {
+                                HStack(spacing: 12) {
+                                    CoverImage(urlString: item.album.coverUrl, size: 62, cornerRadius: 11)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.album.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(palette.textPrimary)
                                             .lineLimit(1)
-                                    }
-                                    HStack(spacing: 8) {
-                                        if item.unreadCount > 0 {
-                                            Text("未听 \(item.unreadCount) 集")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(palette.primary)
-                                        }
-                                        if total > 0 {
-                                            Text("共 \(total) 集")
-                                                .font(.caption2)
+                                        if !item.latestTitle.isEmpty {
+                                            Text(item.latestTitle)
+                                                .font(.caption)
                                                 .foregroundStyle(palette.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        HStack(spacing: 8) {
+                                            if item.unreadCount > 0 {
+                                                Text("未听 \(item.unreadCount) 集")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(palette.primary)
+                                            }
+                                            if total > 0 {
+                                                Text("共 \(total) 集")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(palette.textSecondary)
+                                            }
                                         }
                                     }
+                                    Spacer()
+                                    Button("退订") {
+                                        vm.setSubscribed(albumId: item.album.id, subscribed: false)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(palette.cardHigh))
+                                    .buttonStyle(.plain)
                                 }
-                                Spacer()
-                                Button("退订") {
-                                    vm.setSubscribed(albumId: item.album.id, subscribed: false)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    vm.openAlbum(albumId: item.album.id, seed: item.album)
                                 }
-                                .font(.caption.weight(.medium))
-                                .buttonStyle(.bordered)
-                            }
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                vm.openAlbum(albumId: item.album.id, seed: item.album)
+                                Divider().padding(.leading, 74).opacity(0.55)
                             }
                         }
                     }
 
                     if vm.subscriptionsHasMore {
                         Button("加载更多订阅") { vm.loadMoreSubscriptions() }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.primary)
                             .frame(maxWidth: .infinity)
-                            .buttonStyle(.bordered)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.primaryContainer))
+                            .buttonStyle(.plain)
                     }
                 } else if filteredUpdates.isEmpty {
-                    Text(filterText.isEmpty ? "暂无订阅专辑，可在专辑页点击右上角「+」订阅" : "没有找到匹配的订阅或更新")
+                    Text(filterText.isEmpty ? "暂无订阅专辑，可在专辑页点击「+」订阅" : "没有找到匹配的订阅或更新")
                         .font(.subheadline)
                         .foregroundStyle(palette.textSecondary)
                         .frame(maxWidth: .infinity)
@@ -371,33 +431,58 @@ public struct ListeningView: View {
         .refreshable { await vm.refreshListening() }
     }
 
+    // MARK: - History (Supports Both Cloud History & Guest Local Positions!)
+
     private var historyTab: some View {
-        let filtered = vm.history.filter { matchesFilter($0.track.title, $0.track.album, $0.track.artist) }
+        let cloudFiltered = vm.history.filter { matchesFilter($0.track.title, $0.track.album, $0.track.artist) }
+        let localOnly: [HistoryRecord] = {
+            let cloudAlbumKeys = Set(vm.history.map { $0.track.albumKey })
+            return vm.localPositions
+                .filter { !cloudAlbumKeys.contains($0.key) }
+                .compactMap { $0.value.max(by: { $0.at < $1.at }) }
+                .sorted { $0.at > $1.at }
+                .map { HistoryRecord(track: $0.track, positionSeconds: $0.positionSeconds, updatedAt: $0.at) }
+                .filter { matchesFilter($0.track.title, $0.track.album, $0.track.artist) }
+        }()
+        let combined = vm.signedIn ? (cloudFiltered + localOnly) : localOnly
+
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    Text("共 \(filtered.count) 条收听记录")
+                    Text("共 \(combined.count) 条收听记录")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                     Spacer()
-                    if editingHistory && !selectedHistoryIds.isEmpty {
-                        Button("删除(\(selectedHistoryIds.count))", role: .destructive) {
-                            showDeleteHistoryConfirm = true
+                    if vm.signedIn {
+                        if editingHistory && !selectedHistoryIds.isEmpty {
+                            Button("删除(\(selectedHistoryIds.count))", role: .destructive) {
+                                showDeleteHistoryConfirm = true
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                        Button(editingHistory ? "完成" : "编辑") {
+                            editingHistory.toggle()
+                            if !editingHistory { selectedHistoryIds.removeAll() }
                         }
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.primary)
                     }
-                    Button(editingHistory ? "完成" : "编辑") {
-                        editingHistory.toggle()
-                        if !editingHistory { selectedHistoryIds.removeAll() }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.primary)
+                }
+                .padding(.vertical, 8)
+
+                if combined.isEmpty {
+                    Text(vm.signedIn ? "暂无收听历史" : "暂无本机收听记录，开始播放任意节目后将自动记住进度")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 48)
                 }
 
-                ForEach(filtered) { rec in
+                ForEach(combined) { rec in
                     let isPlayingThis = vm.playingTrack?.id == rec.track.id
                     let extraPositions = (vm.localPositions[rec.track.albumKey] ?? [])
                         .filter { $0.track.id != rec.track.id }
+
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 12) {
                             if editingHistory {
@@ -413,7 +498,7 @@ public struct ListeningView: View {
                                             .frame(width: 14, height: 12)
                                     }
                                     Text(rec.track.title)
-                                        .font(.subheadline.weight(isPlayingThis ? .semibold : .medium))
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(isPlayingThis ? palette.primary : palette.textPrimary)
                                         .lineLimit(2)
                                 }
@@ -484,8 +569,8 @@ public struct ListeningView: View {
                                                 .font(.caption2.monospacedDigit())
                                                 .foregroundStyle(palette.primary)
                                         }
-                                        .padding(.vertical, 4)
-                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .padding(.horizontal, 10)
                                         .background(RoundedRectangle(cornerRadius: 8).fill(palette.cardHigh))
                                     }
                                     .buttonStyle(.plain)
@@ -493,8 +578,7 @@ public struct ListeningView: View {
                             }
                         }
                     }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
+                    .padding(.vertical, 10)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         if editingHistory {
@@ -507,6 +591,8 @@ public struct ListeningView: View {
                             vm.openAlbum(albumId: rec.track.albumKey, seed: seedAlbum(from: rec.track))
                         }
                     }
+
+                    Divider().padding(.leading, 66).opacity(0.55)
                 }
 
                 PlayerClearanceSpacer(hasMiniPlayer: vm.playingTitle != nil)
@@ -515,69 +601,84 @@ public struct ListeningView: View {
         }
         .refreshable { await vm.refreshListening() }
     }
+
+    // MARK: - Favorites
 
     private var favoritesTab: some View {
         let filtered = vm.favorites.filter { matchesFilter($0.title, $0.album, $0.artist) }
         return ScrollView {
-            LazyVStack(spacing: 10) {
+            LazyVStack(spacing: 0) {
+                if filtered.isEmpty {
+                    Text(filterText.isEmpty ? "暂无收藏的声音" : "没有找到匹配的收藏声音")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.top, 48)
+                }
                 ForEach(filtered) { track in
                     let isPlayingThis = vm.playingTrack?.id == track.id
-                    HStack(spacing: 12) {
-                        CoverImage(urlString: track.coverUrl, size: 54, cornerRadius: 10)
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                if isPlayingThis {
-                                    ListeningPlayingWave(progress: vm.progress, tint: UIColor(palette.primary))
-                                        .frame(width: 14, height: 12)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 12) {
+                            CoverImage(urlString: track.coverUrl, size: 54, cornerRadius: 10)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    if isPlayingThis {
+                                        ListeningPlayingWave(progress: vm.progress, tint: UIColor(palette.primary))
+                                            .frame(width: 14, height: 12)
+                                    }
+                                    Text(track.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(isPlayingThis ? palette.primary : palette.textPrimary)
+                                        .lineLimit(2)
                                 }
-                                Text(track.title)
-                                    .font(.subheadline.weight(isPlayingThis ? .semibold : .medium))
-                                    .foregroundStyle(isPlayingThis ? palette.primary : palette.textPrimary)
-                                    .lineLimit(2)
+                                HStack(spacing: 6) {
+                                    Text(track.album)
+                                        .font(.caption)
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(1)
+                                    if vm.hasLocalDownload(track.id) { DownloadBadge() }
+                                }
                             }
-                            HStack(spacing: 6) {
-                                Text(track.album)
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
-                                if vm.hasLocalDownload(track.id) { DownloadBadge() }
+                            Spacer()
+                            Button {
+                                vm.setFavorite(track, favorite: false)
+                            } label: {
+                                Image(systemName: "heart.fill")
+                                    .foregroundStyle(palette.primary)
                             }
-                        }
-                        Spacer()
-                        Button {
-                            vm.setFavorite(track, favorite: false)
-                        } label: {
-                            Image(systemName: "heart.fill")
-                                .foregroundStyle(.pink)
-                        }
-                        .buttonStyle(.plain)
+                            .buttonStyle(.plain)
 
-                        ListeningPlayButton(
-                            isPlayingThis: isPlayingThis,
-                            progress: vm.progress,
-                            size: 26,
-                            tint: palette.primary
-                        ) {
-                            if isPlayingThis {
-                                vm.togglePlayback()
-                            } else {
-                                vm.playInAlbum(track)
+                            ListeningPlayButton(
+                                isPlayingThis: isPlayingThis,
+                                progress: vm.progress,
+                                size: 26,
+                                tint: palette.primary
+                            ) {
+                                if isPlayingThis {
+                                    vm.togglePlayback()
+                                } else {
+                                    vm.playInAlbum(track)
+                                }
                             }
                         }
-                    }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if !track.albumKey.isEmpty {
-                            vm.openAlbum(albumId: track.albumKey, seed: seedAlbum(from: track))
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if !track.albumKey.isEmpty {
+                                vm.openAlbum(albumId: track.albumKey, seed: seedAlbum(from: track))
+                            }
                         }
+                        Divider().padding(.leading, 66).opacity(0.55)
                     }
                 }
                 if vm.favoritesHasMore {
                     Button("加载更多收藏") { vm.loadMoreFavorites() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.primary)
                         .frame(maxWidth: .infinity)
-                        .buttonStyle(.bordered)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(palette.primaryContainer))
+                        .padding(.top, 10)
+                        .buttonStyle(.plain)
                 }
 
                 PlayerClearanceSpacer(hasMiniPlayer: vm.playingTitle != nil)
@@ -587,59 +688,65 @@ public struct ListeningView: View {
         .refreshable { await vm.refreshListening() }
     }
 
+    // MARK: - Bookmarks
+
     private var bookmarksTab: some View {
         let filtered = vm.bookmarks.filter { matchesFilter($0.track.title, $0.track.album, $0.track.artist) }
         return ScrollView {
-            LazyVStack(spacing: 10) {
+            LazyVStack(spacing: 0) {
                 if filtered.isEmpty {
-                    Text("暂无书签，可在播放页点击书签按钮记录位置")
+                    Text("暂无书签，可在播放页菜单「...」中随时添加声音书签")
                         .font(.subheadline)
                         .foregroundStyle(palette.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
                         .padding(.top, 48)
                 }
                 ForEach(filtered) { bm in
-                    HStack(spacing: 12) {
-                        CoverImage(urlString: bm.track.coverUrl, size: 54, cornerRadius: 10)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(bm.track.title)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(palette.textPrimary)
-                                .lineLimit(2)
-                            HStack(spacing: 6) {
-                                Text("书签 \(Formatters.durationMs(bm.positionMs))")
-                                    .font(.caption2.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(palette.onPrimaryContainer)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(palette.primaryContainer))
-                                Text(bm.track.album)
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
-                                if vm.hasLocalDownload(bm.track.id) { DownloadBadge() }
+                    VStack(spacing: 0) {
+                        HStack(spacing: 12) {
+                            CoverImage(urlString: bm.track.coverUrl, size: 54, cornerRadius: 10)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(bm.track.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(2)
+                                HStack(spacing: 6) {
+                                    Text("书签 \(Formatters.durationMs(bm.positionMs))")
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(palette.onPrimaryContainer)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(palette.primaryContainer))
+                                    Text(bm.track.album)
+                                        .font(.caption)
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(1)
+                                    if vm.hasLocalDownload(bm.track.id) { DownloadBadge() }
+                                }
                             }
-                        }
-                        Spacer()
-                        Button(role: .destructive) {
-                            vm.removeBookmark(trackId: bm.track.id)
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                        .buttonStyle(.plain)
+                            Spacer()
+                            Button(role: .destructive) {
+                                vm.removeBookmark(trackId: bm.track.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                            .buttonStyle(.plain)
 
-                        Button {
-                            vm.playInAlbum(bm.track, resumePositionMs: bm.positionMs)
-                        } label: {
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 26))
-                                .foregroundStyle(palette.primary)
+                            Button {
+                                vm.playInAlbum(bm.track, resumePositionMs: bm.positionMs)
+                            } label: {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 26))
+                                    .foregroundStyle(palette.primary)
+                            }
+                            .buttonStyle(PressableButtonStyle())
                         }
-                        .buttonStyle(PressableButtonStyle())
+                        .padding(.vertical, 10)
+                        Divider().padding(.leading, 66).opacity(0.55)
                     }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
                 }
 
                 PlayerClearanceSpacer(hasMiniPlayer: vm.playingTitle != nil)

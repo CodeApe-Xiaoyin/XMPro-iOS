@@ -13,8 +13,8 @@ public struct GlassTabBar: View {
     @State private var dragFraction: CGFloat?
 
     private let tabs = MainDestination.allCases
-    private let itemWidth: CGFloat = 92
-    private let barHeight: CGFloat = 60
+    private let itemWidth: CGFloat = 78
+    private let barHeight: CGFloat = 58
 
     public init(selection: Binding<MainDestination>, onReselect: @escaping (MainDestination) -> Void) {
         self._selection = selection

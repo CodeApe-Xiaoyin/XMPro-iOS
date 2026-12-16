@@ -223,7 +223,7 @@ public final class PlaybackSourceRouter {
             default:
                 return (true, nil)
             }
-        case .local:
+        case .rss, .local:
             return (false, nil)
         }
     }
@@ -270,5 +270,89 @@ public final class PlaybackSourceRouter {
             return "已无缝切换至听友备用源播放"
         }
         return "备用源异常，已自动切回喜马拉雅主源"
+    }
+}
+
+/// 下一集提前预加载决策策略：兼顾秒切速度、低内存占用与喜马拉雅 VIP 防风控安全。
+public enum PlaybackPreloadPolicy {
+    /// 已预解析直链在内存中的最大有效时长（8 分钟，避开签名直链过期）。
+    public static let resolvedCacheTtlSeconds: TimeInterval = 8 * 60
+    /// 喜马拉雅 VIP 剧集仅在距离当前集有效播完（含跳过片尾）≤ 35 秒时才提前解析，避免快进/连跳制造多余 VIP 请求。
+    public static let vipLeadWindowSeconds: Double = 35
+    /// 喜马拉雅 VIP 剧集触发预加载前当前集至少已正常播放的秒数（短音频按 50% 折算）。
+    public static let vipMinPlayedSeconds: Double = 15
+    /// 听友源 / 免费源触发预加载前当前集稳定播放的最小秒数，兼顾手动点击「下一集」秒切体验。
+    public static let nonVipMinPlayedSeconds: Double = 5
+    /// 本地已下载文件触发预挂起缓冲的最小秒数。
+    public static let localMinPlayedSeconds: Double = 2
+    /// 后台播放仅在临近播完 ≤ 35 秒时保留预加载项，降低后台 Jetsam 内存压力。
+    public static let backgroundWarmLeadSeconds: Double = 35
+
+    public enum Decision: Equatable {
+        case skip
+        case resolveAndBuffer
+    }
+
+    public static func evaluate(
+        enabled: Bool,
+        isPlaying: Bool,
+        isResolving: Bool,
+        suspectedVoiceRiskControl: Bool,
+        repeatOne: Bool,
+        sleepRemainingTracks: Int,
+        isInBackground: Bool,
+        positionMs: Int64,
+        durationMs: Int64,
+        outroSkipMs: Int64,
+        nextIsLocal: Bool,
+        nextPrimaryRoute: AudioSourceProvider?,
+        nextKnownPaid: Bool?,
+        signedIn: Bool,
+        accountInCooldown: Bool
+    ) -> Decision {
+        guard enabled,
+              isPlaying,
+              !isResolving,
+              !suspectedVoiceRiskControl,
+              !repeatOne,
+              sleepRemainingTracks != 1 else {
+            return .skip
+        }
+
+        let posSec = max(0, Double(positionMs) / 1000.0)
+        let rawDurSec = max(0, Double(durationMs) / 1000.0)
+        let clampedOutroSec = max(0, min(Double(outroSkipMs) / 1000.0, max(0, rawDurSec - 2.0)))
+        let effectiveDurSec = max(0, rawDurSec - clampedOutroSec)
+        let hasDuration = effectiveDurSec > 0
+        let remainingSec = hasDuration ? max(0, effectiveDurSec - posSec) : .infinity
+
+        let requiresXimalayaVip = !nextIsLocal
+            && nextPrimaryRoute == .ximalaya
+            && signedIn
+            && !accountInCooldown
+            && nextKnownPaid != false
+
+        if requiresXimalayaVip {
+            guard hasDuration, remainingSec <= vipLeadWindowSeconds else {
+                return .skip
+            }
+            let playedEnough = (posSec >= vipMinPlayedSeconds)
+                || (effectiveDurSec <= 40 && posSec >= effectiveDurSec * 0.5)
+            return playedEnough ? .resolveAndBuffer : .skip
+        }
+
+        // 本地文件 / 听友源 / 喜马拉雅免费曲目：无 VIP 风控顾虑
+        if isInBackground {
+            guard hasDuration, remainingSec <= backgroundWarmLeadSeconds else {
+                return .skip
+            }
+            return .resolveAndBuffer
+        }
+
+        let minPlayed = nextIsLocal ? localMinPlayedSeconds : nonVipMinPlayedSeconds
+        if posSec >= minPlayed || (hasDuration && remainingSec <= vipLeadWindowSeconds) {
+            return .resolveAndBuffer
+        }
+        return .skip
     }
 }
